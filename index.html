@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>KFS Vaani | Vernacular Voice Acknowledgement Assistant</title>
+  
+  <!-- FontAwesome 6 for crisp icons -->
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" integrity="sha512-DTOQO9RWCH3ppGqcWaEA1BIZOC6xxalwEsw9c2QQeAIftl+Vegovlnee1c9QX4TctnWMn13TZye+giMm8e2LwA==" crossorigin="anonymous" referrerpolicy="no-referrer" />
+  
+  <!-- Google Fonts: Inter, Noto Sans Malayalam, Noto Sans Devanagari, Noto Sans Tamil -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=Noto+Sans+Devanagari:wght@400;600;700;800&family=Noto+Sans+Malayalam:wght@400;600;700;800&family=Noto+Sans+Tamil:wght@400;600;700;800&display=swap" rel="stylesheet">
+  
+  <!-- Main Stylesheet -->
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+  <!-- Mobile Viewport Shell -->
+  <div class="app-viewport">
+    
+    <!-- Top Persistent App Header -->
+    <header class="app-header">
+      <div class="header-top-row">
+        <div class="brand-wrap">
+          <div class="brand-icon">
+            <i class="fa-solid fa-waveform-lines"></i>
+          </div>
+          <div>
+            <div class="brand-title">KFS Vaani</div>
+            <div class="brand-sub">Voice Acknowledgement Assistant</div>
+          </div>
+        </div>
+
+        <div class="header-controls">
+          <span id="header-screen-badge" class="screen-badge-pill">Screen 1/5</span>
+        </div>
+      </div>
+
+      <!-- Flow Progress Dots (Screens 1 to 5) -->
+      <div class="flow-progress-bar">
+        <div class="flow-step active" data-step="1">
+          <div class="flow-step-circle">1</div>
+          <div class="flow-step-name">Consent</div>
+        </div>
+        <div class="flow-step" data-step="2">
+          <div class="flow-step-circle">2</div>
+          <div class="flow-step-name">KFS Summary</div>
+        </div>
+        <div class="flow-step" data-step="3">
+          <div class="flow-step-circle">3</div>
+          <div class="flow-step-name">Voice Q&amp;A</div>
+        </div>
+        <div class="flow-step" data-step="4">
+          <div class="flow-step-circle">4</div>
+          <div class="flow-step-name">Scenario</div>
+        </div>
+        <div class="flow-step" data-step="5">
+          <div class="flow-step-circle">5</div>
+          <div class="flow-step-name">Record</div>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main Dynamic Screen Content Area -->
+    <main class="screen-scroll-container" id="screen-container">
+      <!-- Dynamic Screen Content Injected via app.js -->
+    </main>
+
+    <!-- Persistent Collapsible Judge / Lender Inspector Drawer (Bottom Sheet) -->
+    <aside class="inspector-drawer" id="inspector-drawer">
+      <div class="inspector-header-bar" id="toggle-inspector-btn">
+        <div class="inspector-title-area">
+          <i class="fa-solid fa-scale-balanced text-primary"></i>
+          <span>Judge / Lender Inspector</span>
+          <span class="inspector-badge">LIVE AUDIT</span>
+        </div>
+        <div class="inspector-toggle-chevron">
+          <i class="fa-solid fa-chevron-up"></i>
+        </div>
+      </div>
+
+      <div class="inspector-body">
+        <!-- Rapid Screen Navigation for Quick Demo Grading -->
+        <div class="judge-fast-nav">
+          <span class="fast-nav-label"><i class="fa-solid fa-forward-step"></i> Fast Jump:</span>
+          <button type="button" class="jump-screen-btn" data-screen="1">S1 Consent</button>
+          <button type="button" class="jump-screen-btn" data-screen="2">S2 KFS 4-Cards</button>
+          <button type="button" class="jump-screen-btn" data-screen="3">S3 Voice Q&amp;A</button>
+          <button type="button" class="jump-screen-btn" data-screen="4">S4 Scenario</button>
+          <button type="button" class="jump-screen-btn" data-screen="5">S5 Audit Record</button>
+        </div>
+
+        <!-- Mute Audio / Captions Only Toggle -->
+        <div style="display: flex; align-items: center; justify-content: space-between; font-size: 12px; padding: 4px 0;">
+          <span style="color: #94a3b8;"><i class="fa-solid fa-volume-xmark"></i> Silent Demo Mode (Mute Audio / Captions Only):</span>
+          <label style="cursor: pointer;">
+            <input type="checkbox" id="global-mute-toggle" style="vertical-align: middle;">
+          </label>
+        </div>
+
+        <!-- Inspector Tabs -->
+        <div class="inspector-tab-strip">
+          <button type="button" class="inspector-tab-btn active" data-tab="raw-kfs">Raw KFS JSON</button>
+          <button type="button" class="inspector-tab-btn" data-tab="events">Real-Time Events</button>
+          <button type="button" class="inspector-tab-btn" data-tab="record">Live Audit JSON</button>
+          <button type="button" class="inspector-tab-btn" data-tab="diagnostics">Diagnostics</button>
+        </div>
+
+        <!-- Active Tab Content Area -->
+        <div id="inspector-content">
+          <!-- Dynamically populated -->
+        </div>
+      </div>
+    </aside>
+
+  </div>
+
+  <!-- Scripts in order of dependency -->
+  <script src="kfs-data.js"></script>
+  <script src="translations.js"></script>
+  <script src="audio-engine.js"></script>
+  <script src="speech-recognition.js"></script>
+  <script src="qa-engine.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
