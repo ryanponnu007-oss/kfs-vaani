@@ -1,0 +1,476 @@
+/**
+ * KFS Vaani - Verified Lender Key Facts Statement (KFS) Data
+ * Strictly deterministic: Source of truth for all voice & screen output.
+ * RBI Digital Lending Compliance Demo Dataset.
+ * Includes exact IRR-based RBI APR solver, APR mismatch detection, cooling-off payoff math,
+ * and multi-loan presets for Judge Inspector verification.
+ */
+
+const RBI_REGULATORY_BASELINES = Object.freeze([
+  "RBI KFS Circular Apr 15, 2024",
+  "RBI Digital Lending Directions 2025",
+  "RBI Penal Charges Fair Lending Practice",
+  "RBI Nov 2026 Pseudo-Consent Guidance"
+]);
+
+const LENDER_KFS_DATA = Object.freeze({
+  loan_id: "KFS-2026-9921",
+  unique_proposal_id: "PROP-BVMC-2026-9921",
+  borrower_name: "Radhika Nair",
+  borrower_phone: "+91 98470 *****",
+  lender_name: "Bharat Vikas Micro Credit (NBFC)",
+  lender_rbi_registration: "RBI/N-14.03219",
+  kfs_generated_at: "2026-11-20T18:30:00+05:30",
+  kfs_validity_working_days: 3,
+
+  // Strict figures mandated by specification
+  loan_amount: 50000,
+  processing_fee: 3000,
+  net_disbursed: 47000,
+  monthly_emi: 4600,
+  tenure_months: 12,
+  late_fee_per_day: 150,
+  cooling_off_days: 3,
+  foreclosure_charge: 0,
+
+  // Supplementary & RBI compliance terms
+  annual_percentage_rate: "18.5% p.a.",
+  nominal_interest_rate: "18.5% p.a.",
+  first_emi_date: "05-Jan-2027",
+  disbursal_bank_account: "State Bank of India (A/C ending in 4921)",
+  disbursal_mode: "Instant IMPS / NEFT",
+  direct_bank_disbursal_verified: true,
+  grievance_redressal_officer: Object.freeze({
+    name: "Meera Menon",
+    designation: "Principal Nodal / Grievance Redressal Officer (GRO)",
+    phone: "+91 1800-419-5521",
+    email: "gro@bharatvikas-demo.in"
+  }),
+  regulatory_baselines: RBI_REGULATORY_BASELINES,
+
+  // Verification flags
+  is_verified_lender_data: true,
+  data_integrity_hash: "sha256-e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+});
+
+const SAMPLE_KFS_PROFILES = Object.freeze([
+  LENDER_KFS_DATA,
+  Object.freeze({
+    loan_id: "KFS-2026-4410",
+    unique_proposal_id: "PROP-BVMC-2026-4410",
+    borrower_name: "Suresh Kumar",
+    borrower_phone: "+91 98210 *****",
+    lender_name: "Bharat Vikas Micro Credit (NBFC)",
+    lender_rbi_registration: "RBI/N-14.03219",
+    kfs_generated_at: "2026-12-01T10:15:00+05:30",
+    kfs_validity_working_days: 3,
+    loan_amount: 25000,
+    processing_fee: 1000,
+    net_disbursed: 24000,
+    monthly_emi: 2300,
+    tenure_months: 12,
+    late_fee_per_day: 100,
+    cooling_off_days: 3,
+    foreclosure_charge: 0,
+    annual_percentage_rate: "17.8% p.a.",
+    nominal_interest_rate: "18.67% p.a.",
+    first_emi_date: "10-Jan-2027",
+    disbursal_bank_account: "Canara Bank (A/C ending in 7182)",
+    disbursal_mode: "Instant IMPS",
+    direct_bank_disbursal_verified: true,
+    grievance_redressal_officer: Object.freeze({
+      name: "Meera Menon",
+      designation: "Principal Nodal / Grievance Redressal Officer (GRO)",
+      phone: "+91 1800-419-5521",
+      email: "gro@bharatvikas-demo.in"
+    }),
+    regulatory_baselines: RBI_REGULATORY_BASELINES,
+    is_verified_lender_data: true,
+    data_integrity_hash: "sha256-4410a9f23b1c88e9a7b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f70819"
+  }),
+  Object.freeze({
+    loan_id: "KFS-2026-7835",
+    unique_proposal_id: "PROP-JSFL-2026-7835",
+    borrower_name: "Lakshmi Devi",
+    borrower_phone: "+91 94431 *****",
+    lender_name: "Janata Sahayog Finance Ltd (NBFC)",
+    lender_rbi_registration: "RBI/N-11.08412",
+    kfs_generated_at: "2026-12-05T14:45:00+05:30",
+    kfs_validity_working_days: 5,
+    loan_amount: 100000,
+    processing_fee: 4000,
+    net_disbursed: 96000,
+    monthly_emi: 6400,
+    tenure_months: 18,
+    late_fee_per_day: 250,
+    cooling_off_days: 5,
+    foreclosure_charge: 0,
+    annual_percentage_rate: "23.93% p.a.",
+    nominal_interest_rate: "18.41% p.a.",
+    first_emi_date: "01-Feb-2027",
+    disbursal_bank_account: "Indian Bank (A/C ending in 3054)",
+    disbursal_mode: "NEFT / RTGS",
+    direct_bank_disbursal_verified: true,
+    grievance_redressal_officer: Object.freeze({
+      name: "Arvind Subramanian",
+      designation: "Grievance Redressal Officer (GRO)",
+      phone: "+91 1800-209-7744",
+      email: "nodal@janatasahayog-demo.in"
+    }),
+    regulatory_baselines: RBI_REGULATORY_BASELINES,
+    is_verified_lender_data: true,
+    data_integrity_hash: "sha256-7835c2d1e0f9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b3"
+  })
+]);
+
+let activeKFSData = LENDER_KFS_DATA;
+
+/**
+ * Validate and normalize a custom or preset KFS object deterministically
+ * @param {Object} raw
+ * @returns {Object}
+ */
+function normalizeKFS(raw) {
+  if (!raw || typeof raw !== 'object') return LENDER_KFS_DATA;
+  const loanAmount = Number(raw.loan_amount);
+  const processingFee = Number(raw.processing_fee);
+  const monthlyEmi = Number(raw.monthly_emi);
+  const tenureMonths = parseInt(raw.tenure_months, 10);
+  const lateFeePerDay = Number(raw.late_fee_per_day);
+  const coolingOffDays = parseInt(raw.cooling_off_days, 10);
+  const foreclosureCharge = Number(raw.foreclosure_charge);
+  const validityDays = parseInt(raw.kfs_validity_working_days, 10);
+
+  if (
+    !Number.isFinite(loanAmount) || loanAmount <= 0 ||
+    !Number.isFinite(monthlyEmi) || monthlyEmi <= 0 ||
+    !Number.isFinite(tenureMonths) || tenureMonths <= 0
+  ) {
+    throw new Error("KFS JSON must include positive numeric loan_amount, monthly_emi, and tenure_months.");
+  }
+
+  const safeFee = Number.isFinite(processingFee) && processingFee >= 0 ? processingFee : 0;
+  const rawNet = Number(raw.net_disbursed);
+  const netDisbursed = (Number.isFinite(rawNet) && rawNet > 0) ? rawNet : Math.max(0, loanAmount - safeFee);
+  const rawGro = (raw.grievance_redressal_officer && typeof raw.grievance_redressal_officer === 'object')
+    ? raw.grievance_redressal_officer
+    : LENDER_KFS_DATA.grievance_redressal_officer;
+
+  return Object.freeze({
+    loan_id: String(raw.loan_id || "KFS-CUSTOM-0001"),
+    unique_proposal_id: String(raw.unique_proposal_id || ("PROP-" + String(raw.loan_id || "CUSTOM"))),
+    borrower_name: String(raw.borrower_name || "Borrower"),
+    borrower_phone: String(raw.borrower_phone || "+91 90000 *****"),
+    lender_name: String(raw.lender_name || LENDER_KFS_DATA.lender_name),
+    lender_rbi_registration: String(raw.lender_rbi_registration || LENDER_KFS_DATA.lender_rbi_registration),
+    kfs_generated_at: String(raw.kfs_generated_at || new Date().toISOString()),
+    kfs_validity_working_days: Number.isFinite(validityDays) && validityDays > 0 ? validityDays : 3,
+    loan_amount: loanAmount,
+    processing_fee: safeFee,
+    net_disbursed: netDisbursed,
+    monthly_emi: monthlyEmi,
+    tenure_months: tenureMonths,
+    late_fee_per_day: Number.isFinite(lateFeePerDay) && lateFeePerDay >= 0 ? lateFeePerDay : LENDER_KFS_DATA.late_fee_per_day,
+    cooling_off_days: Number.isFinite(coolingOffDays) && coolingOffDays >= 0 ? coolingOffDays : LENDER_KFS_DATA.cooling_off_days,
+    foreclosure_charge: Number.isFinite(foreclosureCharge) && foreclosureCharge >= 0 ? foreclosureCharge : 0,
+    annual_percentage_rate: String(raw.annual_percentage_rate || "N/A"),
+    nominal_interest_rate: String(raw.nominal_interest_rate || raw.annual_percentage_rate || "N/A"),
+    first_emi_date: String(raw.first_emi_date || LENDER_KFS_DATA.first_emi_date),
+    disbursal_bank_account: String(raw.disbursal_bank_account || LENDER_KFS_DATA.disbursal_bank_account),
+    disbursal_mode: String(raw.disbursal_mode || LENDER_KFS_DATA.disbursal_mode),
+    direct_bank_disbursal_verified: raw.direct_bank_disbursal_verified !== false,
+    grievance_redressal_officer: Object.freeze({
+      name: String(rawGro.name || LENDER_KFS_DATA.grievance_redressal_officer.name),
+      designation: String(rawGro.designation || LENDER_KFS_DATA.grievance_redressal_officer.designation),
+      phone: String(rawGro.phone || LENDER_KFS_DATA.grievance_redressal_officer.phone),
+      email: String(rawGro.email || LENDER_KFS_DATA.grievance_redressal_officer.email)
+    }),
+    regulatory_baselines: Array.isArray(raw.regulatory_baselines) ? Object.freeze([...raw.regulatory_baselines]) : RBI_REGULATORY_BASELINES,
+    is_verified_lender_data: raw.is_verified_lender_data !== false,
+    data_integrity_hash: String(raw.data_integrity_hash || LENDER_KFS_DATA.data_integrity_hash)
+  });
+}
+
+function getActiveKFS() {
+  return activeKFSData;
+}
+
+function setActiveKFS(kfsObj) {
+  activeKFSData = normalizeKFS(kfsObj);
+  return activeKFSData;
+}
+
+/**
+ * Deterministic helper to format currency in Indian numbering system
+ * @param {number} amount
+ * @returns {string} e.g. "₹50,000"
+ */
+function formatRupees(amount) {
+  if (typeof amount !== 'number' || isNaN(amount)) return "₹0";
+  return "₹" + amount.toLocaleString('en-IN');
+}
+
+/**
+ * Deterministic IRR Solver per RBI KFS Circular (Apr 15, 2024)
+ * Solves for monthly IRR r where Sum_{k=1..T} EMI / (1+r)^k = netDisbursed,
+ * and returns annualized RBI APR = round(r * 12 * 100, 2).
+ * Example: (47000, 4600, 12) => 30.78
+ * @param {number} netDisbursed
+ * @param {number} monthlyEmi
+ * @param {number} tenureMonths
+ * @returns {number}
+ */
+function calculateEffectiveAPR(netDisbursed, monthlyEmi, tenureMonths) {
+  const pv = Number(netDisbursed);
+  const pmt = Number(monthlyEmi);
+  const n = parseInt(tenureMonths, 10);
+
+  if (!Number.isFinite(pv) || !Number.isFinite(pmt) || !Number.isFinite(n) || pv <= 0 || pmt <= 0 || n <= 0) {
+    return 0;
+  }
+  if (pmt * n <= pv) {
+    return 0;
+  }
+
+  let lo = 0;
+  let hi = 1.0; // up to 100% per month (1200% p.a.)
+  for (let i = 0; i < 100; i++) {
+    const mid = (lo + hi) / 2;
+    const calcPv = mid === 0 ? pmt * n : pmt * (1 - Math.pow(1 + mid, -n)) / mid;
+    if (calcPv > pv) {
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+  const monthlyRate = (lo + hi) / 2;
+  return Number((monthlyRate * 12 * 100).toFixed(2));
+}
+
+function parsePrintedAprNumeric(aprStr) {
+  if (typeof aprStr === 'number' && Number.isFinite(aprStr)) return aprStr;
+  const match = String(aprStr || '').match(/(\d+(?:\.\d+)?)/);
+  return match ? parseFloat(match[1]) : null;
+}
+
+/**
+ * Deterministic late fee calculation
+ * @param {number} days
+ * @param {Object} [kfs]
+ * @returns {{ days: number, ratePerDay: number, totalLateFee: number, formula: string }}
+ */
+function calculateLateFee(days, kfs) {
+  const active = kfs || getActiveKFS();
+  const safeDays = Math.max(0, parseInt(days, 10) || 0);
+  const rate = active.late_fee_per_day;
+  const total = safeDays * rate;
+  return {
+    days: safeDays,
+    ratePerDay: rate,
+    totalLateFee: total,
+    formula: `${safeDays} days × ${formatRupees(rate)} = ${formatRupees(total)}`
+  };
+}
+
+/**
+ * Deterministic RBI Cooling-Off Exit Payoff Calculator
+ * Borrower exits by returning disbursed principal + proportionate APR for days held, with ₹0 penalty.
+ * @param {number} daysHeld
+ * @param {Object} [kfs]
+ */
+function calculateCoolingOffPayoff(daysHeld, kfs) {
+  const active = kfs || getActiveKFS();
+  const safeDays = Math.max(0, parseInt(daysHeld, 10) || 0);
+  const effectiveApr = calculateEffectiveAPR(active.net_disbursed, active.monthly_emi, active.tenure_months);
+  const principal = active.net_disbursed;
+  const proportionateInterest = Math.round(principal * (effectiveApr / 100) * (safeDays / 365));
+  const totalPayoff = principal + proportionateInterest;
+  const withinCoolingOff = safeDays <= active.cooling_off_days;
+
+  return {
+    daysHeld: safeDays,
+    coolingOffWindowDays: active.cooling_off_days,
+    withinCoolingOff: withinCoolingOff,
+    disbursedPrincipal: principal,
+    effectiveAprPercent: effectiveApr,
+    proportionateInterest: proportionateInterest,
+    penalty: 0,
+    totalPayoff: totalPayoff,
+    formula: `${formatRupees(principal)} + (${formatRupees(principal)} × ${effectiveApr}% × ${safeDays}/365 = ${formatRupees(proportionateInterest)}) + ₹0 penalty = ${formatRupees(totalPayoff)}`
+  };
+}
+
+/**
+ * Deterministic loan cost, IRR APR, & mismatch checker
+ * @param {Object} [kfs]
+ * @returns {Object}
+ */
+function calculateLoanSummary(kfs) {
+  const active = kfs || getActiveKFS();
+  const totalRepayable = active.monthly_emi * active.tenure_months;
+  const totalCreditCost = totalRepayable - active.net_disbursed;
+  const totalInterest = totalRepayable - active.loan_amount;
+
+  const nominalIrrPercent = calculateEffectiveAPR(active.loan_amount, active.monthly_emi, active.tenure_months);
+  const effectiveAprPercent = calculateEffectiveAPR(active.net_disbursed, active.monthly_emi, active.tenure_months);
+  const effectiveAprFormatted = `${effectiveAprPercent}% p.a.`;
+  const printedAprPercent = parsePrintedAprNumeric(active.annual_percentage_rate);
+  const aprMismatchWarning = (
+    printedAprPercent !== null &&
+    effectiveAprPercent > 0 &&
+    (printedAprPercent + 0.25) < effectiveAprPercent
+  );
+  const aprMismatchMessage = aprMismatchWarning
+    ? `APR Mismatch Warning: Printed APR (${active.annual_percentage_rate}) is lower than true all-inclusive RBI IRR APR (${effectiveAprFormatted}) due to ${formatRupees(active.processing_fee)} upfront fee.`
+    : null;
+
+  return {
+    loan_id: active.loan_id,
+    loan_amount: active.loan_amount,
+    processing_fee: active.processing_fee,
+    net_disbursed: active.net_disbursed,
+    monthly_emi: active.monthly_emi,
+    tenure_months: active.tenure_months,
+    total_repayable: totalRepayable,
+    total_credit_cost: totalCreditCost,
+    total_interest: totalInterest,
+    annual_percentage_rate: active.annual_percentage_rate,
+    nominal_irr_percent: nominalIrrPercent,
+    nominal_irr_formatted: `${nominalIrrPercent}% p.a.`,
+    effective_apr_percent: effectiveAprPercent,
+    effective_apr_formatted: effectiveAprFormatted,
+    printed_apr_percent: printedAprPercent,
+    apr_mismatch_warning: aprMismatchWarning,
+    apr_mismatch_message: aprMismatchMessage,
+    total_repayable_formula: `${active.tenure_months} months × ${formatRupees(active.monthly_emi)} = ${formatRupees(totalRepayable)}`
+  };
+}
+
+/**
+ * Pure-JS UTF-8 + FIPS 180-4 SHA-256 fallback (exact match to crypto.subtle.digest)
+ */
+function utf8Bytes(str) {
+  if (typeof TextEncoder !== 'undefined') {
+    return new TextEncoder().encode(str);
+  }
+  const encoded = unescape(encodeURIComponent(str));
+  const bytes = new Uint8Array(encoded.length);
+  for (let i = 0; i < encoded.length; i++) bytes[i] = encoded.charCodeAt(i);
+  return bytes;
+}
+
+function sha256HexSync(str) {
+  const K = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+  ];
+  const H = [
+    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+    0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19
+  ];
+  const msg = utf8Bytes(String(str || ''));
+  const bitLen = msg.length * 8;
+  const paddedLen = Math.ceil((msg.length + 9) / 64) * 64;
+  const padded = new Uint8Array(paddedLen);
+  padded.set(msg);
+  padded[msg.length] = 0x80;
+  const view = new DataView(padded.buffer);
+  view.setUint32(paddedLen - 8, Math.floor(bitLen / 0x100000000), false);
+  view.setUint32(paddedLen - 4, bitLen >>> 0, false);
+
+  const W = new Uint32Array(64);
+  for (let offset = 0; offset < paddedLen; offset += 64) {
+    for (let i = 0; i < 16; i++) W[i] = view.getUint32(offset + i * 4, false);
+    for (let i = 16; i < 64; i++) {
+      const s0 = ((W[i - 15] >>> 7) | (W[i - 15] << 25)) ^ ((W[i - 15] >>> 18) | (W[i - 15] << 14)) ^ (W[i - 15] >>> 3);
+      const s1 = ((W[i - 2] >>> 17) | (W[i - 2] << 15)) ^ ((W[i - 2] >>> 19) | (W[i - 2] << 13)) ^ (W[i - 2] >>> 10);
+      W[i] = (W[i - 16] + s0 + W[i - 7] + s1) >>> 0;
+    }
+    let [a, b, c, d, e, f, g, h] = H;
+    for (let i = 0; i < 64; i++) {
+      const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+      const ch = (e & f) ^ ((~e) & g);
+      const temp1 = (h + S1 + ch + K[i] + W[i]) >>> 0;
+      const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const temp2 = (S0 + maj) >>> 0;
+      h = g; g = f; f = e; e = (d + temp1) >>> 0;
+      d = c; c = b; b = a; a = (temp1 + temp2) >>> 0;
+    }
+    H[0] = (H[0] + a) >>> 0; H[1] = (H[1] + b) >>> 0; H[2] = (H[2] + c) >>> 0; H[3] = (H[3] + d) >>> 0;
+    H[4] = (H[4] + e) >>> 0; H[5] = (H[5] + f) >>> 0; H[6] = (H[6] + g) >>> 0; H[7] = (H[7] + h) >>> 0;
+  }
+  return H.map(v => v.toString(16).padStart(8, '0')).join('');
+}
+
+function canonicalRecordPayload(rec) {
+  return JSON.stringify({
+    session_id: rec.session_id || '',
+    kfs_hash: rec.kfs_hash || (rec.terms_covered ? JSON.stringify(rec.terms_covered) : ''),
+    qaInteractions: Array.isArray(rec.user_transcript) ? rec.user_transcript : (rec.qaInteractions || []),
+    scenario_evaluation: rec.scenario_evaluation || {},
+    human_agent_needed: Boolean(rec.human_agent_needed),
+    consent_timestamp: rec.consent_timestamp || null
+  });
+}
+
+async function computeRecordChecksumAsync(rec) {
+  const canonical = canonicalRecordPayload(rec);
+  const webCrypto = (typeof globalThis !== 'undefined' && globalThis.crypto && globalThis.crypto.subtle)
+    ? globalThis.crypto
+    : null;
+  if (webCrypto) {
+    const buf = await webCrypto.subtle.digest('SHA-256', utf8Bytes(canonical));
+    const hex = Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
+    return `sha256-${hex}`;
+  }
+  return `sha256-${sha256HexSync(canonical)}`;
+}
+
+function computeRecordChecksumSync(rec) {
+  return `sha256-${sha256HexSync(canonicalRecordPayload(rec))}`;
+}
+
+// Export for browser globals and Node.js CommonJS
+if (typeof window !== 'undefined') {
+  window.RBI_REGULATORY_BASELINES = RBI_REGULATORY_BASELINES;
+  window.LENDER_KFS_DATA = LENDER_KFS_DATA;
+  window.SAMPLE_KFS_PROFILES = SAMPLE_KFS_PROFILES;
+  window.normalizeKFS = normalizeKFS;
+  window.getActiveKFS = getActiveKFS;
+  window.setActiveKFS = setActiveKFS;
+  window.formatRupees = formatRupees;
+  window.calculateEffectiveAPR = calculateEffectiveAPR;
+  window.calculateLateFee = calculateLateFee;
+  window.calculateCoolingOffPayoff = calculateCoolingOffPayoff;
+  window.calculateLoanSummary = calculateLoanSummary;
+  window.canonicalRecordPayload = canonicalRecordPayload;
+  window.computeRecordChecksumAsync = computeRecordChecksumAsync;
+  window.computeRecordChecksumSync = computeRecordChecksumSync;
+}
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = {
+    RBI_REGULATORY_BASELINES,
+    LENDER_KFS_DATA,
+    SAMPLE_KFS_PROFILES,
+    normalizeKFS,
+    getActiveKFS,
+    setActiveKFS,
+    formatRupees,
+    calculateEffectiveAPR,
+    calculateLateFee,
+    calculateCoolingOffPayoff,
+    calculateLoanSummary,
+    sha256HexSync,
+    canonicalRecordPayload,
+    computeRecordChecksumAsync,
+    computeRecordChecksumSync
+  };
+}

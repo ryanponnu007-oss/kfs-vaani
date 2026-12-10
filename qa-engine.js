@@ -2,29 +2,79 @@
  * KFS Vaani - Deterministic Rule-Based Intent & Keyword Matching Engine
  * Strict Rule: No LLM in Q&A. Zero hallucination.
  * Operates purely on deterministic regex, keyword dictionaries, and exact lender data.
- * All Malayalam spoken responses use exact Malayalam words for numbers
- * while preserving visual card digits.
+ * All Malayalam and Tamil spoken responses preserve words for default Radhika Nair numbers
+ * while keeping visual card digits accurate.
+ * Supports both Browser (window.QAEngine) and Node.js (module.exports).
  */
 
-const QAEngine = (function() {
-  
-  // Word to number mappings for vernacular number extraction
-  const WORD_NUMBER_MAP = {
-    // English
-    "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
-    "week": 7, "a week": 7,
-    // Malayalam
-    "ഒന്ന്": 1, "ഒരു": 1, "രണ്ട്": 2, "മൂന്ന്": 3, "നാല്": 4, "അഞ്ച്": 5, "ആറ്": 6, "ഏഴ്": 7, "എട്ട്": 8, "ഒമ്പത്": 9, "പത്ത്": 10,
-    "ഒരാഴ്ച": 7, "രണ്ടാഴ്ച": 14,
-    // Hindi
-    "एक": 1, "दो": 2, "तीन": 3, "चार": 4, "पांच": 5, "छह": 6, "सात": 7, "आठ": 8, "नौ": 9, "दस": 10,
-    "एक हफ्ता": 7,
-    // Tamil
-    "ஒன்று": 1, "இரண்டு": 2, "மூன்று": 3, "நான்கு": 4, "ஐந்து": 5, "ஆறு": 6, "ஏழு": 7, "எட்டு": 8, "ஒன்பது": 9, "பத்து": 10,
-    "ஒரு வாரம்": 7
-  };
+(function(root) {
+  'use strict';
 
-  // Malayalam day words mapping
+  const kfsLib = (typeof require === 'function' && typeof window === 'undefined')
+    ? require('./kfs-data.js')
+    : root;
+
+  function resolveKfs(kfsOverride) {
+    if (kfsOverride && typeof kfsOverride === 'object') return kfsOverride;
+    if (typeof kfsLib.getActiveKFS === 'function') return kfsLib.getActiveKFS();
+    return kfsLib.LENDER_KFS_DATA;
+  }
+
+  function fmtRupees(amount) {
+    if (typeof kfsLib.formatRupees === 'function') return kfsLib.formatRupees(amount);
+    return '₹' + Number(amount || 0).toLocaleString('en-IN');
+  }
+
+  function calcLateFee(days, kfs) {
+    if (typeof kfsLib.calculateLateFee === 'function') return kfsLib.calculateLateFee(days, kfs);
+    const safeDays = Math.max(0, parseInt(days, 10) || 0);
+    const rate = (kfs && kfs.late_fee_per_day) || 150;
+    const total = safeDays * rate;
+    return {
+      days: safeDays,
+      ratePerDay: rate,
+      totalLateFee: total,
+      formula: `${safeDays} days × ${fmtRupees(rate)} = ${fmtRupees(total)}`
+    };
+  }
+
+  function calcSummary(kfs) {
+    if (typeof kfsLib.calculateLoanSummary === 'function') return kfsLib.calculateLoanSummary(kfs);
+    const totalRepayable = kfs.monthly_emi * kfs.tenure_months;
+    return {
+      total_repayable: totalRepayable,
+      total_credit_cost: totalRepayable - kfs.net_disbursed,
+      total_interest: totalRepayable - kfs.loan_amount,
+      effective_apr_percent: 30.78,
+      effective_apr_formatted: '30.78% p.a.',
+      apr_mismatch_warning: false,
+      total_repayable_formula: `${kfs.tenure_months} months × ${fmtRupees(kfs.monthly_emi)} = ${fmtRupees(totalRepayable)}`
+    };
+  }
+
+  function calcCoolingOff(daysHeld, kfs) {
+    if (typeof kfsLib.calculateCoolingOffPayoff === 'function') {
+      return kfsLib.calculateCoolingOffPayoff(daysHeld, kfs);
+    }
+    const safeDays = Math.max(0, parseInt(daysHeld, 10) || 0);
+    const effApr = typeof kfsLib.calculateEffectiveAPR === 'function'
+      ? kfsLib.calculateEffectiveAPR(kfs.net_disbursed, kfs.monthly_emi, kfs.tenure_months)
+      : 30.78;
+    const interest = Math.round(kfs.net_disbursed * (effApr / 100) * (safeDays / 365));
+    return {
+      daysHeld: safeDays,
+      coolingOffWindowDays: kfs.cooling_off_days,
+      withinCoolingOff: safeDays <= kfs.cooling_off_days,
+      disbursedPrincipal: kfs.net_disbursed,
+      effectiveAprPercent: effApr,
+      proportionateInterest: interest,
+      penalty: 0,
+      totalPayoff: kfs.net_disbursed + interest,
+      formula: `${fmtRupees(kfs.net_disbursed)} + (${fmtRupees(kfs.net_disbursed)} × ${effApr}% × ${safeDays}/365 = ${fmtRupees(interest)}) + ₹0 penalty = ${fmtRupees(kfs.net_disbursed + interest)}`
+    };
+  }
+
+  // Malayalam day words mapping (preserved exact entries + extended)
   const ML_DAY_WORDS = {
     1: "ഒരു",
     2: "രണ്ട്",
@@ -36,10 +86,13 @@ const QAEngine = (function() {
     8: "എട്ട്",
     9: "ഒമ്പത്",
     10: "പത്ത്",
-    14: "പതിനാല്"
+    14: "പതിനാല്",
+    15: "പതിനഞ്ച്",
+    20: "ഇരുപത്",
+    30: "മുപ്പത്"
   };
 
-  // Malayalam rupee amount words mapping for common late fees
+  // Malayalam rupee amount words mapping for common late fees (preserved)
   const ML_FEE_WORDS = {
     150: "നൂറ്റമ്പത് രൂപ",
     300: "മുന്നൂറ് രൂപ",
@@ -53,7 +106,7 @@ const QAEngine = (function() {
     1500: "ആയിരത്തി അഞ്ഞൂറ് രൂപ"
   };
 
-  // Tamil day words mapping
+  // Tamil day words mapping (preserved exact entries + extended)
   const TA_DAY_WORDS = {
     1: "ஒரு",
     2: "இரண்டு",
@@ -65,10 +118,13 @@ const QAEngine = (function() {
     8: "எட்டு",
     9: "ஒன்பது",
     10: "பத்து",
-    14: "பதினான்கு"
+    14: "பதினான்கு",
+    15: "பதினைந்து",
+    20: "இருபது",
+    30: "முப்பது"
   };
 
-  // Tamil rupee amount words mapping for common late fees
+  // Tamil rupee amount words mapping for common late fees (preserved)
   const TA_FEE_WORDS = {
     150: "நூற்று ஐம்பது ரூபாய்",
     300: "முன்னூறு ரூபாய்",
@@ -82,99 +138,471 @@ const QAEngine = (function() {
     1500: "ஆயிரத்து ஐந்நூறு ரூபாய்"
   };
 
+  // Vernacular & Romanized word-number dictionaries (ordered for safe matching)
+  const UNICODE_NUMBER_PHRASES = [
+    // Malayalam multi-word & single words (longest first)
+    ["രണ്ടാഴ്ച", 14], ["ഒരാഴ്ച", 7], ["ഒരു മാസം", 30], ["രണ്ടു മാസം", 60], ["രണ്ട് മാസം", 60],
+    ["പതിനഞ്ച്", 15], ["പതിനാല്", 14], ["പതിമൂന്ന്", 13], ["പന്ത്രണ്ട്", 12], ["പതിനൊന്ന്", 11],
+    ["ഇരുപത്", 20], ["മുപ്പത്", 30],
+    ["ഒൻപത്", 9], ["ഒമ്പത്", 9], ["ഒമ്പതു", 9],
+    ["അഞ്ച്", 5], ["അഞ്ചു", 5], ["മൂന്ന്", 3], ["മൂന്നു", 3],
+    ["രണ്ട്", 2], ["രണ്ടു", 2], ["നാല്", 4], ["നാലു", 4],
+    ["ഏഴ്", 7], ["ഏഴു", 7], ["എട്ട്", 8], ["എട്ടു", 8],
+    ["ആറ്", 6], ["ആറു", 6], ["പത്ത്", 10], ["പത്തു", 10],
+    ["ഒന്ന്", 1], ["ഒരു", 1],
+
+    // Hindi multi-word & single words
+    ["दो हफ्ते", 14], ["दो सप्ताह", 14], ["एक हफ्ता", 7], ["एक सप्ताह", 7], ["एक महीना", 30],
+    ["पंद्रह", 15], ["चौदह", 14], ["तेरह", 13], ["बारह", 12], ["ग्यारह", 11],
+    ["बीस", 20], ["तीस", 30], ["चालीस", 40], ["पचास", 50],
+    ["पांच", 5], ["पाँच", 5], ["तीन", 3], ["चार", 4], ["छह", 6], ["छः", 6],
+    ["सात", 7], ["आठ", 8], ["नौ", 9], ["दस", 10], ["दो", 2], ["एक", 1],
+
+    // Tamil multi-word & single words
+    ["இரண்டு வாரம்", 14], ["ஒரு வாரம்", 7], ["ஒரு மாதம்", 30],
+    ["பதினைந்து", 15], ["பதினான்கு", 14], ["பதிமூன்று", 13], ["பன்னிரண்டு", 12], ["பதினொன்று", 11],
+    ["இருபது", 20], ["முப்பது", 30],
+    ["ஒன்பது", 9], ["நான்கு", 4], ["நாலு", 4], ["இரண்டு", 2], ["ரெண்டு", 2],
+    ["மூன்று", 3], ["மூணு", 3], ["ஐந்து", 5], ["அஞ்சு", 5],
+    ["ஆறு", 6], ["ஏழு", 7], ["எட்டு", 8], ["பத்து", 10], ["ஒன்று", 1], ["ஒரு", 1]
+  ];
+
+  // Romanized Manglish, Hinglish, Tanglish number words (matched with ASCII word boundaries!)
+  const ROMANIZED_NUMBER_WORDS = {
+    // Duration phrases handled before single words
+    "oraazhcha": 7, "randaazhcha": 14, "oru vaaram": 7, "ek hafta": 7, "do hafte": 14,
+    // Manglish
+    "onnu": 1, "randu": 2, "rand": 2, "moonnu": 3, "naalu": 4, "anchu": 5, "aaru": 6,
+    "ezhu": 7, "ettu": 8, "onpathu": 9, "pathu": 10, "pathinanchu": 15, "irupathu": 20, "muppathu": 30,
+    // Hinglish
+    "ek": 1, "do": 2, "teen": 3, "chaar": 4, "char": 4, "paanch": 5, "panch": 5,
+    "chhe": 6, "cheh": 6, "saat": 7, "aath": 8, "nau": 9, "das": 10,
+    "gyarah": 11, "barah": 12, "pandrah": 15, "bees": 20, "tees": 30,
+    // Tanglish
+    "rendu": 2, "irandu": 2, "moonu": 3, "moonru": 3, "naanku": 4, "anju": 5, "ainthu": 5,
+    "onbathu": 9, "pathinainthu": 15
+  };
+
+  // English number words (matched strictly with word boundaries)
+  const EN_UNITS = {
+    "zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+    "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+    "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14, "fifteen": 15,
+    "sixteen": 16, "seventeen": 17, "eighteen": 18, "nineteen": 19
+  };
+
+  const EN_TENS = {
+    "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50,
+    "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90
+  };
+
+  function escapeRegex(str) {
+    return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+
+  function hasAsciiWord(lowerText, word) {
+    const pattern = new RegExp(`(?:^|[^a-z0-9_])${escapeRegex(word)}(?:$|[^a-z0-9_])`, 'i');
+    return pattern.test(lowerText);
+  }
+
+  function matchKeyword(lowerText, kw) {
+    // Use strict boundary checking for ASCII keywords (e.g., "miss", "din", "apr", "late")
+    if (/^[a-z0-9\s'/-]+$/i.test(kw)) {
+      const pattern = new RegExp(`(?:^|[^a-z0-9_])${escapeRegex(kw)}(?:$|[^a-z0-9_])`, 'i');
+      return pattern.test(lowerText);
+    }
+    return lowerText.includes(kw.toLowerCase());
+  }
+
+  function matchPrefixStem(lowerText, stem) {
+    if (/^[a-z0-9]+$/i.test(stem)) {
+      const pattern = new RegExp(`(?:^|[^a-z0-9_])${escapeRegex(stem)}`, 'i');
+      return pattern.test(lowerText);
+    }
+    return lowerText.includes(stem.toLowerCase());
+  }
+
+  /**
+   * Parse English number phrases from 1 to 365 using strict word boundaries.
+   * Returns null if no number is found (never false-matches "someone", "money", "extension").
+   */
+  function parseEnglishNumberWords(lowerText) {
+    // Duration idioms first
+    if (/(?:^|[^a-z])(?:a|one)\s+week(?:$|[^a-z])/i.test(lowerText)) return 7;
+    if (/(?:^|[^a-z])two\s+weeks(?:$|[^a-z])/i.test(lowerText)) return 14;
+    if (/(?:^|[^a-z])three\s+weeks(?:$|[^a-z])/i.test(lowerText)) return 21;
+    if (/(?:^|[^a-z])four\s+weeks(?:$|[^a-z])/i.test(lowerText)) return 28;
+    if (/(?:^|[^a-z])(?:a|one)\s+month(?:$|[^a-z])/i.test(lowerText)) return 30;
+    if (/(?:^|[^a-z])two\s+months(?:$|[^a-z])/i.test(lowerText)) return 60;
+    if (/(?:^|[^a-z])three\s+months(?:$|[^a-z])/i.test(lowerText)) return 90;
+
+    // Tokenize words cleanly on non-alphanumeric boundaries
+    const tokens = lowerText.replace(/-/g, ' ').split(/[^a-z0-9]+/).filter(Boolean);
+    let best = null;
+
+    for (let i = 0; i < tokens.length; i++) {
+      const tok = tokens[i];
+      if (EN_UNITS[tok] > 0 || EN_TENS[tok] || tok === 'hundred' || ((tok === 'a' || tok === 'one') && tokens[i + 1] === 'hundred')) {
+        let total = 0;
+        let current = 0;
+        let j = i;
+        let matchedAny = false;
+
+        while (j < tokens.length) {
+          const w = tokens[j];
+          if (w === 'and' && matchedAny) {
+            j++;
+            continue;
+          }
+          if (w === 'a' && tokens[j + 1] === 'hundred') {
+            current += 1;
+            matchedAny = true;
+            j++;
+            continue;
+          }
+          if (EN_UNITS[w] !== undefined && EN_UNITS[w] > 0) {
+            current += EN_UNITS[w];
+            matchedAny = true;
+            j++;
+          } else if (EN_TENS[w] !== undefined) {
+            current += EN_TENS[w];
+            matchedAny = true;
+            j++;
+          } else if (w === 'hundred' && matchedAny) {
+            current = (current || 1) * 100;
+            total += current;
+            current = 0;
+            j++;
+          } else {
+            break;
+          }
+        }
+
+        const val = total + current;
+        if (matchedAny && val >= 1 && val <= 365) {
+          best = val;
+          break;
+        }
+      }
+    }
+
+    return best;
+  }
+
+  /**
+   * Extract number of late days from input text (1 to 365).
+   * STRICT RULE: Returns null (NEVER guesses 3) when no valid day count is present.
+   */
+  function extractDays(text) {
+    if (!text || typeof text !== 'string') return null;
+    const trimmed = text.trim();
+    if (!trimmed) return null;
+
+    const lower = trimmed.toLowerCase();
+
+    // 1. Digit-based duration shortcuts like "2 weeks" or "1 month"
+    const weekDigitMatch = lower.match(/\b(\d+)\s+weeks?\b/i);
+    if (weekDigitMatch) {
+      const weeks = parseInt(weekDigitMatch[1], 10);
+      if (weeks >= 1 && weeks <= 52) return weeks * 7;
+    }
+    const monthDigitMatch = lower.match(/\b(\d+)\s+months?\b/i);
+    if (monthDigitMatch) {
+      const months = parseInt(monthDigitMatch[1], 10);
+      if (months >= 1 && months <= 12) return months * 30;
+    }
+
+    // 2. Explicit digits (1 to 365). Avoid ordinal dates like "10th" unless followed by "day"
+    const digitMatches = trimmed.match(/\b\d+\b/g);
+    if (digitMatches) {
+      for (const rawNum of digitMatches) {
+        const idx = trimmed.indexOf(rawNum);
+        const after = trimmed.slice(idx + rawNum.length, idx + rawNum.length + 3).toLowerCase();
+        // Skip calendar ordinals like "5th" or "10th" when not paired with day words
+        if (/^(st|nd|rd|th)\b/.test(after) && !/\b(day|days|din|divasam|naal)\b/i.test(lower)) {
+          continue;
+        }
+        const val = parseInt(rawNum, 10);
+        if (val >= 1 && val <= 365) return val;
+      }
+    }
+
+    // 3. English word-number parser with strict word boundaries
+    const enDays = parseEnglishNumberWords(lower);
+    if (enDays !== null) return enDays;
+
+    // 4. Unicode Malayalam / Hindi / Tamil number phrases (longest first)
+    for (const [phrase, val] of UNICODE_NUMBER_PHRASES) {
+      if (lower.includes(phrase)) {
+        return val;
+      }
+    }
+
+    // 5. Romanized Manglish / Hinglish / Tanglish words (strict word boundaries!)
+    const romanizedEntries = Object.entries(ROMANIZED_NUMBER_WORDS)
+      .sort((a, b) => b[0].length - a[0].length);
+    for (const [word, val] of romanizedEntries) {
+      if (hasAsciiWord(lower, word)) {
+        return val;
+      }
+    }
+
+    return null;
+  }
+
+  /**
+   * Parse spoken rupee amounts for Screen 4 voice teach-back (deterministic)
+   * Supports digits ("47000", "47,000", "47k", "₹450"), English words, Malayalam, Hindi, Tamil.
+   * @param {string} text
+   * @returns {number|null}
+   */
+  function parseSpokenAmount(text) {
+    if (!text || typeof text !== 'string') return null;
+    const raw = text.trim();
+    if (!raw) return null;
+    const lower = raw.toLowerCase();
+
+    // 1. Direct digits with optional commas or 'k' suffix (e.g. "47,000", "47000", "47k", "₹450")
+    const cleanedNumeric = lower.replace(/[₹,]/g, '').replace(/\brs\.?\b/g, ' ');
+    const kMatch = cleanedNumeric.match(/\b(\d+(?:\.\d+)?)\s*k\b/i);
+    if (kMatch) {
+      return Math.round(parseFloat(kMatch[1]) * 1000);
+    }
+
+    const numMatch = cleanedNumeric.match(/\b\d+\b/);
+    if (numMatch) {
+      const val = parseInt(numMatch[0], 10);
+      if (Number.isFinite(val) && val > 0) return val;
+    }
+
+    // 2. Vernacular exact/common amount phrases (longest first)
+    const vernacularAmountPhrases = [
+      // 47,000
+      ["നാല്പത്തിയേഴായിരം", 47000], ["നാൽപ്പത്തിയേഴായിരം", 47000], ["നാൽപത്തിയേഴായിരം", 47000],
+      ["സെവൻറി ഫോർ", 74],
+      ["सैंतालीस हजार", 47000], ["सैंतालीस हज़ार", 47000],
+      ["நாற்பத்தேழாயிரம்", 47000], ["நாற்பத்தி ஏழாயிரம்", 47000],
+      // 50,000
+      ["അൻപതിനായിരം", 50000], ["അമ്പതിനായിരം", 50000],
+      ["पचास हजार", 50000], ["पचास हज़ार", 50000],
+      ["ஐம்பதாயிரம்", 50000],
+      // 44,000
+      ["നാൽപ്പത്തിനാലായിരം", 44000], ["നാല്പത്തിനാലായിരം", 44000],
+      ["चवालीस हजार", 44000], ["நாற்பத்தி நாலாயிரம்", 44000],
+      // 24,000 / 25,000 / 96,000 / 1,00,000
+      ["ഇരുപത്തിനാലായിരം", 24000], ["ഇരുപത്തയ്യായിരം", 25000],
+      ["തൊണ്ണൂറ്റാറായിരം", 96000], ["ഒരു ലക്ഷം", 100000],
+      ["चौबीस हजार", 24000], ["पच्चीस हजार", 25000], ["छियानवे हजार", 96000], ["एक लाख", 100000],
+      ["இருபத்தி நான்காயிரம்", 24000], ["இருபத்தைந்தாயிரம்", 25000], ["தொண்ணூற்றாறாயிரம்", 96000], ["ஒரு லட்சம்", 100000],
+      // 450
+      ["നാനൂറ്റമ്പത്", 450], ["നാനൂറ്റി അൻപത്", 450], ["നാനൂറ്റി അമ്പത്", 450],
+      ["चार सौ पचास", 450], ["साढ़े चार सौ", 450],
+      ["நானூற்று ஐம்பது", 450], ["நானூற்றி ஐம்பது", 450],
+      // 300 / 150 / 750
+      ["മുന്നൂറ്", 300], ["तीन सौ", 300], ["முன்னூறு", 300],
+      ["നൂറ്റമ്പത്", 150], ["एक सौ पचास", 150], ["डेढ़ सौ", 150], ["நூற்று ஐம்பது", 150],
+      ["എഴുന്നൂറ്റമ്പത്", 750], ["सात सौ पचास", 750], ["எழுநூற்று ஐம்பது", 750]
+    ];
+
+    for (const [phrase, amount] of vernacularAmountPhrases) {
+      if (lower.includes(phrase)) return amount;
+    }
+
+    // 3. Full English spoken number parser up to crores/lakhs/thousands (e.g. "forty seven thousand", "four hundred fifty")
+    const enTokens = lower
+      .replace(/rupees?|rs\.?/g, ' ')
+      .replace(/-/g, ' ')
+      .split(/[^a-z0-9]+/)
+      .filter(Boolean);
+
+    const EN_SCALES = { "hundred": 100, "thousand": 1000, "lakh": 100000, "lakhs": 100000 };
+    let total = 0;
+    let current = 0;
+    let sawWordNum = false;
+
+    for (const w of enTokens) {
+      if (w === 'and' && sawWordNum) continue;
+      if (EN_UNITS[w] !== undefined) {
+        current += EN_UNITS[w];
+        sawWordNum = true;
+      } else if (EN_TENS[w] !== undefined) {
+        current += EN_TENS[w];
+        sawWordNum = true;
+      } else if (w === 'hundred') {
+        current = (current || 1) * 100;
+        sawWordNum = true;
+      } else if (EN_SCALES[w]) {
+        total += (current || 1) * EN_SCALES[w];
+        current = 0;
+        sawWordNum = true;
+      } else if (/^\d+$/.test(w)) {
+        current += parseInt(w, 10);
+        sawWordNum = true;
+      }
+    }
+
+    const computed = total + current;
+    return (sawWordNum && computed > 0) ? computed : null;
+  }
+
   /**
    * Helper to convert days and total fee to clean Malayalam words
    */
   function formatMalayalamLateFeeWords(days, totalFee) {
     const dayWord = ML_DAY_WORDS[days] || `${days}`;
     const feeWord = ML_FEE_WORDS[totalFee] || `${totalFee} രൂപ`;
-    return {
-      dayWord: dayWord,
-      feeWord: feeWord
-    };
-  }
-
-  /**
-   * Extract number of late days from input text
-   */
-  function extractDays(text) {
-    if (!text) return 3; // sensible default for generic "late fee" question
-    
-    // Check for digit regex (e.g., "3 days", "5", "10")
-    const digitMatch = text.match(/(\d+)/);
-    if (digitMatch) {
-      const val = parseInt(digitMatch[1], 10);
-      if (val > 0 && val <= 365) return val;
-    }
-
-    // Check vernacular word numbers
-    const lower = text.toLowerCase();
-    for (const [word, val] of Object.entries(WORD_NUMBER_MAP)) {
-      if (lower.includes(word)) {
-        return val;
-      }
-    }
-
-    return 3; // default sample scenario
+    return { dayWord, feeWord };
   }
 
   /**
    * Main Intent Classifier and Response Generator
    * @param {string} userQuery
    * @param {string} langCode ("en", "ml", "hi", "ta")
+   * @param {Object} [kfsOverride]
    * @returns {Object} Deterministic response object
    */
-  function processQuery(userQuery, langCode = "en") {
+  function processQuery(userQuery, langCode = "en", kfsOverride = null) {
+    const kfs = resolveKfs(kfsOverride);
     const raw = (userQuery || "").trim();
     const query = raw.toLowerCase();
 
-    // 1. Check Intent: Late Payment Fee Calculator
-    const lateKeywords = [
-      "late", "delay", "fine", "overdue", "extra", "penalty", "days late",
-      // Malayalam
-      "വൈകി", "വൈകിയാൽ", "പിഴ", "ദിവസം", "വൈകുന്നത്", "താമസം",
-      // Hindi
-      "लेट", "विलंब", "देरी", "पेनाल्टी", "अतिरिक्त", "जुर्माना", "दिन",
-      // Tamil
-      "தாமதம்", "தாமதமானால்", "அபராதம்", "நாட்கள்", "கூடுதல் கட்டணம்"
+    // 0. Check explicit out-of-policy / negotiation / waiver intents FIRST
+    // Ensures sample chip "Can you waive my interest rate?" ALWAYS escalates and never hits APR FAQ
+    const negotiationKeywords = [
+      "waive", "reduce", "discount", "lower", "less interest", "decrease", "negotiate", "forgive",
+      "കുറച്ചു", "കുറയ്ക്ക", "ഇളവ്", "വേണ്ടെന്ന്",
+      "कम", "घटा", "माफ", "छूट",
+      "குறைக்க", "தள்ளுபடி", "குறைத்து"
     ];
+    const hasNegotiationRequest = negotiationKeywords.some(kw =>
+      /^[a-z\s]+$/.test(kw) ? matchKeyword(query, kw) : query.includes(kw)
+    );
 
-    const hasLateKeyword = lateKeywords.some(kw => query.includes(kw));
+    if (hasNegotiationRequest) {
+      return buildEscalationResponse(raw, langCode);
+    }
 
-    if (hasLateKeyword) {
+    // Check explicit Cooling-Off & Foreclosure markers so day-words in Tamil/Hindi cooling questions
+    // (like "கூலிங்-ஆஃப் (ரத்து செய்யும்) அவகாசம் எத்தனை நாட்கள்?") are NOT hijacked by late fee calculator.
+    const coolingKeywords = [
+      "cool", "cooling", "cancel", "walk out", "exit loan",
+      "കൂളിംഗ്", "റദ്ദാക്ക", "റദ്ദാക്കാൻ", "ക്യാൻസൽ",
+      "कूलिंग", "रद्द", "कैंसिल",
+      "கூலிங்", "ரத்து", "கைவிட"
+    ];
+    const hasCoolingIntent = coolingKeywords.some(kw =>
+      /^[a-z\s]+$/.test(kw) ? matchPrefixStem(query, kw) : query.includes(kw)
+    );
+
+    const foreclosureStems = [
+      "early", "close", "closure", "foreclos", "prepay", "settle loan", "finish early",
+      "നേരത്തെ", "അടച്ചു", "തീർത്താൽ", "അടച്ചുതീർക്ക", "മുൻകൂട്ടി", "ക്ലോസ്",
+      "समय से पहले", "पहले बंद", "जल्दी बंद", "फोरक्लोजर", "प्रीपेमेंट",
+      "முன்கூட்டியே", "முடிக்க", "அடைத்தால்", "முன்கூட்டிய", "குளோஸ்"
+    ];
+    const hasForeclosureIntent = foreclosureStems.some(kw =>
+      /^[a-z\s]+$/.test(kw) ? matchPrefixStem(query, kw) : query.includes(kw)
+    );
+
+    // 1. Check Intent: Late Payment Fee Calculator
+    // Include ASCII boundary-safe matching + regional late/delay/miss/fail keywords
+    const strictLateAscii = [
+      "late", "delay", "delayed", "fine", "overdue", "penalty", "days late",
+      "miss", "missed", "missing", "fail", "failed", "failing", "skip", "skipped",
+      "not pay", "didn't pay", "did not pay", "vaiki", "vaikiyal", "late aayal", "tamatham", "thaamatham"
+    ];
+    const unicodeLateKeywords = [
+      "വൈകി", "വൈകിയാൽ", "പിഴ", "വൈകുന്നത്", "താമസം",
+      "लेट", "विलंब", "देरी", "पेनाल्टी", "अतिरिक्त", "जुर्माना",
+      "தாமதம்", "தாமதமானால்", "அபராதம்", "கூடுதல் கட்டணம்"
+    ];
+    const genericDayTokens = ["ദിവസം", "दिन", "நாட்கள்", "divasam", "din", "days"];
+
+    const hasExplicitLate =
+      strictLateAscii.some(kw => matchKeyword(query, kw)) ||
+      unicodeLateKeywords.some(kw => query.includes(kw));
+
+    const hasDayWithLateContext =
+      !hasCoolingIntent &&
+      !hasForeclosureIntent &&
+      genericDayTokens.some(kw => (/^[a-z]+$/.test(kw) ? matchKeyword(query, kw) : query.includes(kw))) &&
+      (extractDays(query) !== null || query.includes("fee") || query.includes("ഫീസ്") || query.includes("शुल्क"));
+
+    if (hasExplicitLate || hasDayWithLateContext) {
       const days = extractDays(query);
-      const calc = window.calculateLateFee(days);
-      
+
+      // STRICT BUG FIX: Never guess 3 when days === null! Ask politely for clarification.
+      if (days === null) {
+        let clarifyHeadline = "How many days delayed?";
+        let clarifyDisplay = "Please say or type the number of days delayed (e.g., 3 or 5 days) so I can calculate the exact late fee.";
+        let clarifySpoken = "How many days delayed? Please say or type a number, for example 3 or 5 days.";
+
+        if (langCode === "ml") {
+          clarifyHeadline = "എത്ര ദിവസം വൈകുമെന്നാണ് അറിയേണ്ടത്?";
+          clarifyDisplay = `ദയവായി വൈകുന്ന ദിവസങ്ങളുടെ എണ്ണം പറയുകയോ ടൈപ്പ് ചെയ്യുകയോ ചെയ്യുക (ഉദാഹരണത്തിന്: 3 അല്ലെങ്കിൽ 5 ദിവസം). പ്രതിദിന പിഴ ${fmtRupees(kfs.late_fee_per_day)} ആണ്.`;
+          clarifySpoken = "എത്ര ദിവസം വൈകുമെന്നാണ് അറിയേണ്ടത്? ദയവായി മൂന്ന് അല്ലെങ്കിൽ അഞ്ച് പോലെ ഒരു സംഖ്യ പറയുകയോ ടൈപ്പ് ചെയ്യുകയോ ചെയ്യൂ.";
+        } else if (langCode === "hi") {
+          clarifyHeadline = "कितने दिन की देरी होगी?";
+          clarifyDisplay = `कृपया देरी के दिनों की संख्या बताएं या टाइप करें (जैसे 3 या 5 दिन)। प्रतिदिन विलंब शुल्क ${fmtRupees(kfs.late_fee_per_day)} है।`;
+          clarifySpoken = "कितने दिन की देरी के लिए शुल्क जानना चाहते हैं? कृपया तीन या पांच जैसे दिनों की संख्या बताएं।";
+        } else if (langCode === "ta") {
+          clarifyHeadline = "எத்தனை நாட்கள் தாமதம்?";
+          clarifyDisplay = `தயவுசெய்து தாமதமாகும் நாட்களின் எண்ணிக்கையைச் சொல்லவும் அல்லது தட்டச்சு செய்யவும் (எ.கா., 3 அல்லது 5 நாட்கள்). நாள் ஒன்றுக்கு அபராதம் ${fmtRupees(kfs.late_fee_per_day)}.`;
+          clarifySpoken = "எத்தனை நாட்கள் தாமதம் என்பதைத் தெரிவிக்கவும்? தயவுசெய்து மூன்று அல்லது ஐந்து போன்ற ஒரு எண்ணைச் சொல்லவும்.";
+        }
+
+        return {
+          handler: "LATE_PAYMENT_CALCULATOR",
+          matched_intent: "late_fee_needs_days",
+          needs_clarification: true,
+          is_escalation: false,
+          raw_query: raw,
+          extracted_days: null,
+          calculation: null,
+          headline: clarifyHeadline,
+          display_text: clarifyDisplay,
+          spoken_text: clarifySpoken,
+          badge: `Clarification Needed (${fmtRupees(kfs.late_fee_per_day)}/day)`,
+          icon: "fa-calculator"
+        };
+      }
+
+      const calc = calcLateFee(days, kfs);
+      const rateFmt = fmtRupees(kfs.late_fee_per_day);
+      const totalFmt = fmtRupees(calc.totalLateFee);
+
       let spokenText = "";
       let displayText = "";
       let headline = "";
 
       if (langCode === "ml") {
         const mlWords = formatMalayalamLateFeeWords(days, calc.totalLateFee);
-        headline = `${days} ദിവസം വൈകിയാൽ അധിക ഫീസ്: ${window.formatRupees(calc.totalLateFee)}`;
-        displayText = `പ്രതിദിന പിഴ ₹150 വീതം ${days} ദിവസത്തേക്ക് ₹${calc.totalLateFee.toLocaleString('en-IN')} (ഫോർമുല: ${days} × ₹150 = ₹${calc.totalLateFee.toLocaleString('en-IN')}).`;
-        // Strictly Malayalam words for spoken audio
-        spokenText = `നിങ്ങൾ ${mlWords.dayWord} ദിവസം വൈകിയാൽ, ദിവസേന നൂറ്റമ്പത് രൂപ വീതം ആകെ ${mlWords.feeWord} അധികമായി നൽകേണ്ടി വരും.`;
+        const rateWord = kfs.late_fee_per_day === 150 ? "നൂറ്റമ്പത് രൂപ" : `${kfs.late_fee_per_day} രൂപ`;
+        headline = `${days} ദിവസം വൈകിയാൽ അധിക ഫീസ്: ${totalFmt}`;
+        displayText = `പ്രതിദിന പിഴ ${rateFmt} വീതം ${days} ദിവസത്തേക്ക് ${totalFmt} (ഫോർമുല: ${days} × ${rateFmt} = ${totalFmt}). RBI നിയമപ്രകാരം ഈ പിഴത്തുക (${rateFmt}/ദിവസം) പലിശയുമായി കൂട്ടിച്ചേർക്കാനോ (capitalize) കൂട്ടുപലിശ (compound) ഈടാക്കാനോ പാടില്ല.`;
+        spokenText = `നിങ്ങൾ ${mlWords.dayWord} ദിവസം വൈകിയാൽ, ദിവസേന ${rateWord} വീതം ആകെ ${mlWords.feeWord} അധികമായി നൽകേണ്ടി വരും. ആർ ബി ഐ നിയമപ്രകാരം ഈ പിഴത്തുക പലിശയുമായി കൂട്ടിച്ചേർക്കുകയോ കൂട്ടുപലിശ ഈടാക്കുകയോ ചെയ്യില്ല.`;
       } else if (langCode === "hi") {
-        headline = `${days} दिन लेट होने पर अतिरिक्त शुल्क: ${window.formatRupees(calc.totalLateFee)}`;
-        displayText = `प्रतिदिन ₹150 की दर से ${days} दिनों का कुल विलंब शुल्क ₹${calc.totalLateFee.toLocaleString('en-IN')} होगा (फॉर्मूला: ${days} × ₹150 = ₹${calc.totalLateFee.toLocaleString('en-IN')}).`;
-        spokenText = `यदि आपकी किस्त ${days} दिन लेट होती है, तो प्रतिदिन एक सौ पचास रुपये के हिसाब से कुल ${calc.totalLateFee} रुपये अतिरिक्त शुल्क लगेगा।`;
+        headline = `${days} दिन लेट होने पर अतिरिक्त शुल्क: ${totalFmt}`;
+        displayText = `प्रतिदिन ${rateFmt} की दर से ${days} दिनों का कुल विलंब शुल्क ${totalFmt} होगा (फॉर्मूला: ${days} × ${rateFmt} = ${totalFmt})। आरबीआई (RBI) नियमों के अनुसार इस पेनाल्टी शुल्क (${rateFmt}/दिन) को ब्याज में जोड़कर पूंजीकृत (capitalize) या चक्रवृद्धि (compound) नहीं किया जा सकता।`;
+        const hiRateWord = kfs.late_fee_per_day === 150 ? "एक सौ पचास रुपये" : `${kfs.late_fee_per_day} रुपये`;
+        spokenText = `यदि आपकी किस्त ${days} दिन लेट होती है, तो प्रतिदिन ${hiRateWord} के हिसाब से कुल ${calc.totalLateFee} रुपये अतिरिक्त शुल्क लगेगा। आरबीआई नियम के अनुसार इस पेनाल्टी को ब्याज में जोड़कर चक्रवृद्धि नहीं किया जा सकता।`;
       } else if (langCode === "ta") {
         const taDayWord = TA_DAY_WORDS[days] || `${days}`;
         const taFeeWord = TA_FEE_WORDS[calc.totalLateFee] || `${calc.totalLateFee} ரூபாய்`;
-        headline = `${days} நாட்கள் தாமதமானால் அபராதம்: ${window.formatRupees(calc.totalLateFee)}`;
-        displayText = `ஒரு நாளைக்கு ₹150 வீதம் ${days} நாட்களுக்கு மொத்தம் ₹${calc.totalLateFee.toLocaleString('en-IN')} அபராதம் (சூத்திரம்: ${days} × ₹150 = ₹${calc.totalLateFee.toLocaleString('en-IN')}).`;
-        spokenText = `நீங்கள் ${taDayWord} நாட்கள் தாமதமாக செலுத்தினால், தினமும் நூற்று ஐம்பது ரூபாய் வீதம் மொத்தம் ${taFeeWord} கூடுதல் கட்டணம் செலுத்த வேண்டும்.`;
+        const taRateWord = kfs.late_fee_per_day === 150 ? "நூற்று ஐம்பது ரூபாய்" : `${kfs.late_fee_per_day} ரூபாய்`;
+        headline = `${days} நாட்கள் தாமதமானால் அபராதம்: ${totalFmt}`;
+        displayText = `ஒரு நாளைக்கு ${rateFmt} வீதம் ${days} நாட்களுக்கு மொத்தம் ${totalFmt} அபராதம் (சூத்திரம்: ${days} × ${rateFmt} = ${totalFmt}). ஆர்பிஐ விதிகளின்படி இந்த அபராதத் தொகை (${rateFmt}/நாள்) வட்டியுடன் சேர்க்கப்படவோ (capitalize) கூட்டு வட்டியாக (compound) கணக்கிடப்படவோ கூடாது.`;
+        spokenText = `நீங்கள் ${taDayWord} நாட்கள் தாமதமாக செலுத்தினால், தினமும் ${taRateWord} வீதம் மொத்தம் ${taFeeWord} கூடுதல் கட்டணம் செலுத்த வேண்டும். ஆர்பிஐ விதிகளின்படி இந்த அபராதம் வட்டியுடன் சேர்க்கப்படவோ கூட்டு வட்டியாக்கப்படவோ மாட்டாது.`;
       } else {
-        // English
-        headline = `Late Fee for ${days} Days: ${window.formatRupees(calc.totalLateFee)}`;
-        displayText = `At ${window.formatRupees(LENDER_KFS_DATA.late_fee_per_day)}/day, delaying by ${days} days adds ${window.formatRupees(calc.totalLateFee)} (${calc.formula}).`;
-        spokenText = `If your EMI is ${days} days late, the late fee is ${calc.totalLateFee} rupees, calculated as ${days} days times one hundred and fifty rupees per day.`;
+        headline = `Late Fee for ${days} ${days === 1 ? 'Day' : 'Days'}: ${totalFmt}`;
+        displayText = `At ${rateFmt}/day, delaying by ${days} ${days === 1 ? 'day' : 'days'} adds ${totalFmt} (${calc.formula}). Per RBI Penal Charges Fair Lending Practice, penal charges (${rateFmt}/day) cannot be capitalized or compounded with interest.`;
+        spokenText = `If your EMI is ${days} ${days === 1 ? 'day' : 'days'} late, the late fee is ${calc.totalLateFee} rupees, calculated as ${days} ${days === 1 ? 'day' : 'days'} times ${kfs.late_fee_per_day} rupees per day. Under RBI penal charge rules, these charges cannot be capitalized or compounded with interest.`;
       }
 
       return {
         handler: "LATE_PAYMENT_CALCULATOR",
         matched_intent: "late_fee_calculation",
+        needs_clarification: false,
         is_escalation: false,
         raw_query: raw,
         extracted_days: days,
@@ -182,43 +610,38 @@ const QAEngine = (function() {
         headline: headline,
         display_text: displayText,
         spoken_text: spokenText,
-        badge: "Deterministic Math (days × ₹150)",
+        badge: `Deterministic Math (days × ${rateFmt})`,
         icon: "fa-calculator"
       };
     }
 
-    // 2. Check Intent: Early Closure / Foreclosure Charge (₹0)
-    const foreclosureKeywords = [
-      "early", "close", "closure", "foreclos", "prepay", "settle loan", "finish early",
-      // Malayalam
-      "നേരത്തെ", "അടച്ചു", "തീർത്താൽ", "അടച്ചുതീർക്ക", "മുൻകൂട്ടി", "ക്ലോസ്",
-      // Hindi
-      "पहले", "बंद", "समय से पहले", "जल्दी", "फोरक्लोजर", "प्रीपेमेंट",
-      // Tamil
-      "முன்கூட்டியே", "முடிக்க", "அடைத்தால்", "முன்கூட்டிய", "குளோஸ்"
-    ];
-
-    if (foreclosureKeywords.some(kw => query.includes(kw))) {
-      let headline = "";
-      let displayText = "";
-      let spokenText = "";
+    // 2. Check Intent: Early Closure / Foreclosure Charge
+    if (hasForeclosureIntent) {
+      const fCharge = fmtRupees(kfs.foreclosure_charge);
+      let headline = `Pre-closure / Foreclosure Charge: ${fCharge} (Free)`;
+      let displayText = `You can close or prepay your loan at any time with ZERO pre-closure penalty. Foreclosure charge is strictly ${fCharge} as per RBI guidelines.`;
+      let spokenText = kfs.foreclosure_charge === 0
+        ? "There is zero foreclosure fee. You can close or prepay your loan at any time with no prepayment penalty."
+        : `The foreclosure charge is ${kfs.foreclosure_charge} rupees.`;
 
       if (langCode === "ml") {
-        headline = "മുൻകൂട്ടി അടച്ചുതീർക്കൽ ചാർജ്: ₹0 (പൂർണ്ണമായും സൗജന്യം)";
-        displayText = "ഈ വായ്പ കാലാവധിക്ക് മുൻപ് എപ്പോൾ വേണമെങ്കിലും അധിക ചാർജുകൾ ഇല്ലാതെ പൂർണ്ണമായി അടച്ചുതീർക്കാം. ഫോർക്ലോഷർ ചാർജ് പൂജ്യമാണ് (₹0).";
-        spokenText = "വായ്പ മുൻകൂട്ടി അടച്ചുതീർക്കുന്നതിന് യാതൊരുവിധ പിഴയോ ഫീസോ ഇല്ല. ഫോർക്ലോഷർ ചാർജ് പൂജ്യം രൂപയാണ്.";
+        headline = `മുൻകൂട്ടി അടച്ചുതീർക്കൽ ചാർജ്: ${fCharge} (പൂർണ്ണമായും സൗജന്യം)`;
+        displayText = `ഈ വായ്പ കാലാവധിക്ക് മുൻപ് എപ്പോൾ വേണമെങ്കിലും അധിക ചാർജുകൾ ഇല്ലാതെ പൂർണ്ണമായി അടച്ചുതീർക്കാം. ഫോർക്ലോഷർ ചാർജ് പൂജ്യമാണ് (${fCharge}).`;
+        spokenText = kfs.foreclosure_charge === 0
+          ? "വായ്പ മുൻകൂട്ടി അടച്ചുതീർക്കുന്നതിന് യാതൊരുവിധ പിഴയോ ഫീസോ ഇല്ല. ഫോർക്ലോഷർ ചാർജ് പൂജ്യം രൂപയാണ്."
+          : `ഫോർക്ലോഷർ ചാർജ് ${kfs.foreclosure_charge} രൂപയാണ്.`;
       } else if (langCode === "hi") {
-        headline = "समय पूर्व बंद करने का शुल्क: ₹0 (शून्य)";
-        displayText = "आप इस लोन को कभी भी बिना किसी अतिरिक्त शुल्क के समय से पहले बंद कर सकते हैं। फोरक्लोजर शुल्क ₹0 है।";
-        spokenText = "लोन को समय से पहले बंद करने पर कोई पेनल्टी नहीं है। फोरक्लोजर चार्ज बिल्कुल शून्य रुपये है।";
+        headline = `समय पूर्व बंद करने का शुल्क: ${fCharge} (शून्य)`;
+        displayText = `आप इस लोन को कभी भी बिना किसी अतिरिक्त शुल्क के समय से पहले बंद कर सकते हैं। फोरक्लोजर शुल्क ${fCharge} है।`;
+        spokenText = kfs.foreclosure_charge === 0
+          ? "लोन को समय से पहले बंद करने पर कोई पेनल्टी नहीं है। फोरक्लोजर चार्ज बिल्कुल शून्य रुपये है।"
+          : `फोरक्लोजर चार्ज ${kfs.foreclosure_charge} रुपये है।`;
       } else if (langCode === "ta") {
-        headline = "முன்கூட்டியே கடனை முடிக்க கட்டணம்: ₹0";
-        displayText = "எந்தவித கூடுதல் கட்டணமும் இன்றி நீங்கள் எப்போது வேண்டுமானாலும் கடனை முழுமையாக அடைக்கலாம். இதற்கான கட்டணம் பூஜ்ஜியம் (₹0).";
-        spokenText = "கடனை முன்கூட்டியே அடைக்க எந்தக் கட்டணமும் இல்லை. இதற்கான கட்டணம் பூஜ்ஜியம் ரூபாய் ஆகும்.";
-      } else {
-        headline = "Pre-closure / Foreclosure Charge: ₹0 (Free)";
-        displayText = "You can close or prepay your loan at any time with ZERO pre-closure penalty. Foreclosure charge is strictly ₹0 as per RBI guidelines.";
-        spokenText = "There is zero foreclosure fee. You can close or prepay your loan at any time with no prepayment penalty.";
+        headline = `முன்கூட்டியே கடனை முடிக்க கட்டணம்: ${fCharge}`;
+        displayText = `எந்தவித கூடுதல் கட்டணமும் இன்றி நீங்கள் எப்போது வேண்டுமானாலும் கடனை முழுமையாக அடைக்கலாம். இதற்கான கட்டணம் பூஜ்ஜியம் (${fCharge}).`;
+        spokenText = kfs.foreclosure_charge === 0
+          ? "கடனை முன்கூட்டியே அடைக்க எந்தக் கட்டணமும் இல்லை. இதற்கான கட்டணம் பூஜ்ஜியம் ரூபாய் ஆகும்."
+          : `முன்கூட்டியே அடைப்பதற்கான கட்டணம் ${kfs.foreclosure_charge} ரூபாய் ஆகும்.`;
       }
 
       return {
@@ -229,43 +652,112 @@ const QAEngine = (function() {
         headline: headline,
         display_text: displayText,
         spoken_text: spokenText,
-        badge: "Verified KFS Term (Charge: ₹0)",
+        badge: `Verified KFS Term (Charge: ${fCharge})`,
         icon: "fa-lock-open"
       };
     }
 
-    // 3. Check Intent: Cooling-Off Period (3 Days)
-    const coolingKeywords = [
-      "cool", "cooling", "cancel", "return", "exit loan", "walk out",
-      // Malayalam
-      "കൂളിംഗ്", "റദ്ദാക്ക", "റദ്ദാക്കാൻ", "തിരികെ", "ക്യാൻസൽ", "കാലാവധി",
-      // Hindi
-      "कूलिंग", "रद्द", "वापस", "कैंसिल", "छोड़ना",
-      // Tamil
-      "கூலிங்", "ரத்து", "திரும்ப", "கைவிட", "கால அவகாசம்"
-    ];
+    // 3. Check Intent: Cooling-Off Period & RBI Proportionate APR Exit Payoff
+    if (hasCoolingIntent) {
+      const cDays = kfs.cooling_off_days;
+      const cMlWord = ML_DAY_WORDS[cDays] || `${cDays}`;
+      const cTaWord = TA_DAY_WORDS[cDays] || `${cDays}`;
+      const requestedDays = extractDays(query);
+      const effApr = calcSummary(kfs).effective_apr_percent;
+      const netFmt = fmtRupees(kfs.net_disbursed);
 
-    if (coolingKeywords.some(kw => query.includes(kw))) {
-      let headline = "";
-      let displayText = "";
-      let spokenText = "";
+      if (requestedDays !== null) {
+        const payoff = calcCoolingOff(requestedDays, kfs);
+        const totalPayFmt = fmtRupees(payoff.totalPayoff);
+        const propIntFmt = fmtRupees(payoff.proportionateInterest);
+
+        if (!payoff.withinCoolingOff) {
+          let outHead = `Beyond ${cDays}-Day Cooling-Off Window (${requestedDays} Days Held)`;
+          let outDesc = `The ${cDays}-day cooling-off window has ended for ${requestedDays} days held, so regular foreclosure applies (foreclosure penalty: ${fmtRupees(kfs.foreclosure_charge)}). Under RBI rules, cooling-off exit applies within ${cDays} days by returning disbursed principal (${netFmt}) + proportionate APR with ₹0 penalty.`;
+          let outSpoken = `${requestedDays} days is beyond the ${cDays}-day cooling-off window. However, your foreclosure charge is still ${kfs.foreclosure_charge} rupees.`;
+
+          if (langCode === "ml") {
+            outHead = `${cDays} ദിവസത്തെ കൂളിംഗ്-ഓഫ് കാലാവധിക്ക് ശേഷമാണ് (${requestedDays} ദിവസം)`;
+            outDesc = `${requestedDays} ദിവസം ${cDays} ദിവസത്തെ കൂളിംഗ്-ഓഫ് പരിധിക്ക് പുറത്താണ്. എങ്കിലും മുൻകൂട്ടി അടച്ചുതീർക്കൽ ചാർജ് ${fmtRupees(kfs.foreclosure_charge)} ആണ്.`;
+            outSpoken = `${requestedDays} ദിവസം കൂളിംഗ് ഓഫ് കാലാവധിക്ക് ശേഷമാണ്. എങ്കിലും ഫോർക്ലോഷർ ചാർജ് പൂജ്യം രൂപയാണ്.`;
+          } else if (langCode === "hi") {
+            outHead = `${cDays}-दिन कूलिंग-ऑफ अवधि से अधिक (${requestedDays} दिन)`;
+            outDesc = `${requestedDays} दिन ${cDays}-दिन की कूलिंग-ऑफ अवधि से बाहर हैं, लेकिन फोरक्लोजर शुल्क अभी भी ${fmtRupees(kfs.foreclosure_charge)} है।`;
+            outSpoken = `${requestedDays} दिन कूलिंग ऑफ अवधि से अधिक हैं, लेकिन समय पूर्व बंद करने का शुल्क शून्य रुपये है।`;
+          } else if (langCode === "ta") {
+            outHead = `${cDays} நாள் கூலிங்-ஆஃப் அவகாசத்திற்குப் பிறகு (${requestedDays} நாட்கள்)`;
+            outDesc = `${requestedDays} நாட்கள் ${cDays} நாள் கூலிங்-ஆஃப் அவகாசத்தை தாண்டிவிட்டாலும், முன்கூட்டியே அடைக்கும் கட்டணம் ${fmtRupees(kfs.foreclosure_charge)} மட்டுமே.`;
+            outSpoken = `${requestedDays} நாட்கள் கூலிங் ஆஃப் காலத்திற்குப் பிறகானவை. ஆனாலும் முன்கூட்டியே அடைக்க கட்டணம் பூஜ்ஜியம் ரூபாய்.`;
+          }
+
+          return {
+            handler: "APPROVED_FAQ_LOOKUP",
+            matched_intent: "cooling_off_inquiry",
+            is_escalation: false,
+            raw_query: raw,
+            cooling_off_payoff: payoff,
+            headline: outHead,
+            display_text: outDesc,
+            spoken_text: outSpoken,
+            badge: `RBI Cooling-Off (${cDays} Days Window)`,
+            icon: "fa-shield-halved"
+          };
+        }
+
+        let headline = `Cancel After ${requestedDays} ${requestedDays === 1 ? 'Day' : 'Days'}: Return ${totalPayFmt} (₹0 Penalty)`;
+        let displayText = `Within your ${cDays}-day RBI cooling-off window, you can exit by returning the disbursed principal (${netFmt}) + proportionate APR for ${requestedDays} ${requestedDays === 1 ? 'day' : 'days'} (${propIntFmt} at ${effApr}% p.a.) with ₹0 penalty.`;
+        let spokenText = `If you cancel after ${requestedDays} days, under RBI cooling-off rules you return the disbursed principal of ${kfs.net_disbursed} rupees plus ${payoff.proportionateInterest} rupees proportionate APR interest, totaling ${payoff.totalPayoff} rupees with zero penalty.`;
+
+        if (langCode === "ml") {
+          headline = `${requestedDays} ദിവസത്തിന് ശേഷം റദ്ദാക്കിയാൽ: ${totalPayFmt} (₹0 പിഴ)`;
+          displayText = `${cDays} ദിവസത്തെ കൂളിംഗ്-ഓഫ് കാലാവധിക്കുള്ളിൽ, ലഭിച്ച മുതൽ (${netFmt}) + ${requestedDays} ദിവസത്തെ ആനുപാതിക APR പലിശ (${propIntFmt} @ ${effApr}%) തിരികെ നൽകി ₹0 പിഴയോടെ വായ്പ റദ്ദാക്കാം.`;
+          spokenText = `${requestedDays} ദിവസത്തിന് ശേഷം റദ്ദാക്കിയാൽ, ലഭിച്ച തുകയായ ${kfs.net_disbursed} രൂപയും ${payoff.proportionateInterest} രൂപ ആനുപാതിക പലിശയും ചേർത്ത് ആകെ ${payoff.totalPayoff} രൂപ നൽകിയാൽ മതി. പിഴ പൂജ്യം രൂപയാണ്.`;
+        } else if (langCode === "hi") {
+          headline = `${requestedDays} दिन बाद रद्द करने पर कुल राशि: ${totalPayFmt} (₹0 पेनाल्टी)`;
+          displayText = `${cDays}-दिन की कूलिंग-ऑफ अवधि में, वितरित मूलधन (${netFmt}) + ${requestedDays} दिन का आनुपातिक APR ब्याज (${propIntFmt} @ ${effApr}%) वापस करके ₹0 पेनाल्टी के साथ लोन रद्द कर सकते हैं।`;
+          spokenText = `${requestedDays} दिन बाद लोन रद्द करने पर आपको वितरित मूलधन ${kfs.net_disbursed} रुपये और ${payoff.proportionateInterest} रुपये आनुपातिक ब्याज मिलाकर कुल ${payoff.totalPayoff} रुपये देने होंगे, पेनाल्टी शून्य है।`;
+        } else if (langCode === "ta") {
+          headline = `${requestedDays} நாட்களுக்குப் பிறகு ரத்து செய்தால்: ${totalPayFmt} (₹0 அபராதம்)`;
+          displayText = `${cDays} நாள் கூலிங்-ஆஃப் அவகாசத்தில், வழங்கப்பட்ட அசல் (${netFmt}) + ${requestedDays} நாட்களுக்கான விகிதாச்சார APR வட்டி (${propIntFmt} @ ${effApr}%) மட்டும் செலுத்தி ₹0 அபராதத்துடன் ரத்து செய்யலாம்.`;
+          spokenText = `${requestedDays} நாட்களுக்குப் பிறகு ரத்து செய்தால், அசல் ${kfs.net_disbursed} ரூபாய் மற்றும் விகிதாச்சார வட்டி ${payoff.proportionateInterest} ரூபாய் சேர்த்து மொத்தம் ${payoff.totalPayoff} ரூபாய் செலுத்தினால் போதும். அபராதம் பூஜ்ஜியம் ரூபாய்.`;
+        }
+
+        return {
+          handler: "APPROVED_FAQ_LOOKUP",
+          matched_intent: "cooling_off_payoff_calculation",
+          is_escalation: false,
+          raw_query: raw,
+          cooling_off_payoff: payoff,
+          calculation: {
+            days: requestedDays,
+            ratePerDay: payoff.proportionateInterest,
+            totalLateFee: payoff.totalPayoff,
+            formula: payoff.formula
+          },
+          headline: headline,
+          display_text: displayText,
+          spoken_text: spokenText,
+          badge: `RBI Cooling-Off Exit (${requestedDays}d Held, ₹0 Penalty)`,
+          icon: "fa-shield-halved"
+        };
+      }
+
+      let headline = `Cooling-Off Period: ${cDays} Calendar Days (₹0 Penalty)`;
+      let displayText = `Under RBI Digital Lending Directions, you have a ${cDays}-day cooling-off window. To exit, return the disbursed principal (${netFmt}) + proportionate APR (${effApr}% p.a.) for the days held with strictly ₹0 penalty.`;
+      let spokenText = `You have a ${cDays}-day cooling-off period. To exit, simply return the disbursed principal of ${kfs.net_disbursed} rupees plus proportionate APR for the days held, with zero penalty.`;
 
       if (langCode === "ml") {
-        headline = `കൂളിംഗ്-ഓഫ് കാലാവധി: ${LENDER_KFS_DATA.cooling_off_days} ദിവസം`;
-        displayText = `പണം ലഭിച്ച് ${LENDER_KFS_DATA.cooling_off_days} ദിവസത്തിനുള്ളിൽ വായ്പ വേണ്ടെന്നുവെക്കാം. മുതലും ആനുപാതിക പലിശയും തിരിച്ചടച്ചാൽ യാതൊരു പിഴയും ഇല്ലാതെ വായ്പ റദ്ദാക്കാം.`;
-        spokenText = `നിങ്ങൾക്ക് മൂന്ന് ദിവസത്തെ കൂളിംഗ് ഓഫ് കാലാവധിയുണ്ട്. ഈ മൂന്ന് ദിവസത്തിനുള്ളിൽ പൂജ്യം രൂപ പിഴയോടെ വായ്പ ഒഴിവാക്കാം.`;
+        headline = `കൂളിംഗ്-ഓഫ് കാലാവധി: ${cDays} ദിവസം (₹0 പിഴ)`;
+        displayText = `പണം ലഭിച്ച് ${cDays} ദിവസത്തിനുള്ളിൽ വായ്പ റദ്ദാക്കാം. ലഭിച്ച മുതൽ (${netFmt}) + കൈവശം വെച്ച ദിവസങ്ങളിലെ ആനുപാതിക APR (${effApr}%) തിരികെ നൽകിയാൽ ₹0 പിഴയോടെ വായ്പ അവസാനിപ്പിക്കാം.`;
+        spokenText = `നിങ്ങൾക്ക് ${cMlWord} ദിവസത്തെ കൂളിംഗ് ഓഫ് കാലാവധിയുണ്ട്. ലഭിച്ച മുതലും ഉപയോഗിച്ച ദിവസങ്ങളിലെ ആനുപാതിക പലിശയും തിരിച്ചടച്ചാൽ പൂജ്യം രൂപ പിഴയോടെ വായ്പ ഒഴിവാക്കാം.`;
       } else if (langCode === "hi") {
-        headline = `कूलिंग-ऑफ अवधि: ${LENDER_KFS_DATA.cooling_off_days} दिन`;
-        displayText = `लोन वितरण के बाद ${LENDER_KFS_DATA.cooling_off_days} दिनों के भीतर आप बिना किसी पेनल्टी के मूलधन वापस करके लोन रद्द कर सकते हैं।`;
-        spokenText = `आपको तीन दिन की कूलिंग-ऑफ अवधि मिलती है, जिसमें आप बिना किसी पेनल्टी के लोन से बाहर निकल सकते हैं।`;
+        headline = `कूलिंग-ऑफ अवधि: ${cDays} दिन (₹0 पेनाल्टी)`;
+        displayText = `लोन वितरण के बाद ${cDays} दिनों के भीतर आप वितरित मूलधन (${netFmt}) + रखे गए दिनों का आनुपातिक APR (${effApr}%) वापस करके ₹0 पेनाल्टी के साथ लोन रद्द कर सकते हैं।`;
+        spokenText = `आपको ${cDays} दिन की कूलिंग-ऑफ अवधि मिलती है, जिसमें वितरित मूलधन और उतने दिनों का आनुपातिक ब्याज देकर शून्य पेनाल्टी पर लोन रद्द कर सकते हैं।`;
       } else if (langCode === "ta") {
-        headline = `கூலிங்-ஆஃப் அவகாசம்: ${LENDER_KFS_DATA.cooling_off_days} நாட்கள்`;
-        displayText = `கடன் பெற்ற ${LENDER_KFS_DATA.cooling_off_days} நாட்களுக்குள் எந்தவித அபராதமும் இன்றி நீங்கள் கடனைத் திருப்பிச் செலுத்தி ரத்து செய்துகொள்ளலாம்.`;
-        spokenText = `உங்களுக்கு மூன்று நாட்கள் கூலிங்-ஆஃப் அவகாசம் உள்ளது. இந்த மூன்று நாட்களில் அபராதமின்றி கடனை ரத்து செய்யலாம்.`;
-      } else {
-        headline = `Cooling-Off Period: ${LENDER_KFS_DATA.cooling_off_days} Calendar Days`;
-        displayText = `You have an explicit ${LENDER_KFS_DATA.cooling_off_days}-day cooling-off window. You can exit the loan without any prepayment charges by returning the disbursed principal.`;
-        spokenText = `You have a three-day cooling-off period. Within three days of disbursal, you can exit the loan without any penalty.`;
+        headline = `கூலிங்-ஆஃப் அவகாசம்: ${cDays} நாட்கள் (₹0 அபராதம்)`;
+        displayText = `கடன் பெற்ற ${cDays} நாட்களுக்குள் வழங்கப்பட்ட அசல் (${netFmt}) + வைத்திருந்த நாட்களுக்கான விகிதாச்சார APR (${effApr}%) செலுத்தி ₹0 அபராதத்துடன் கடனை ரத்து செய்யலாம்.`;
+        spokenText = `உங்களுக்கு ${cTaWord} நாட்கள் கூலிங்-ஆஃப் அவகாசம் உள்ளது. இதில் அசலும் அந்த நாட்களுக்கான விகிதாச்சார வட்டியும் செலுத்தி பூஜ்ஜியம் ரூபாய் அபராதத்தில் ரத்து செய்யலாம்.`;
       }
 
       return {
@@ -276,39 +768,48 @@ const QAEngine = (function() {
         headline: headline,
         display_text: displayText,
         spoken_text: spokenText,
-        badge: "Verified KFS Term (3 Days Window)",
+        badge: `Verified RBI Cooling-Off (${cDays} Days, ₹0 Penalty)`,
         icon: "fa-shield-halved"
       };
     }
 
     // 4. Check Intent: Processing Fee / Net Disbursed Inquiry
     const feeKeywords = [
-      "processing fee", "cut", "deduct", "in hand", "bank transfer", "net disburs",
-      // Malayalam
+      "processing fee", "processing", "cut", "deduct", "in hand", "cash in bank", "net disburs",
       "പ്രോസസ്സിംഗ്", "ഫീസ്", "കുറയ്ക്കുന്നത്", "കൈയിൽ", "ബാങ്കിൽ എത്തുന്ന",
-      // Hindi
       "प्रोसेसिंग", "फीस", "कटौती", "खाते में",
-      // Tamil
       "செயலாக்கம்", "கட்டணம்", "கழித்து", "கணக்கில் வரும்"
     ];
 
-    if (feeKeywords.some(kw => query.includes(kw))) {
-      let headline = `Processing Fee: ${window.formatRupees(LENDER_KFS_DATA.processing_fee)} | Net Disbursed: ${window.formatRupees(LENDER_KFS_DATA.net_disbursed)}`;
-      let displayText = `From total loan ${window.formatRupees(LENDER_KFS_DATA.loan_amount)}, ${window.formatRupees(LENDER_KFS_DATA.processing_fee)} is deducted upfront. Exact cash credited is ${window.formatRupees(LENDER_KFS_DATA.net_disbursed)}.`;
-      let spokenText = `Out of fifty thousand rupees loan, three thousand processing fee is deducted. Exactly forty-seven thousand rupees will reach your bank account.`;
+    if (feeKeywords.some(kw => (/^[a-z\s]+$/.test(kw) ? matchPrefixStem(query, kw.trim()) || matchKeyword(query, kw) : query.includes(kw)))) {
+      const loanFmt = fmtRupees(kfs.loan_amount);
+      const feeFmt = fmtRupees(kfs.processing_fee);
+      const netFmt = fmtRupees(kfs.net_disbursed);
+
+      let headline = `Processing Fee: ${feeFmt} | Net Disbursed: ${netFmt}`;
+      let displayText = `From total loan ${loanFmt}, ${feeFmt} is deducted upfront. Exact cash credited is ${netFmt}.`;
+      let spokenText = kfs.loan_amount === 50000
+        ? "Out of fifty thousand rupees loan, three thousand processing fee is deducted. Exactly forty-seven thousand rupees will reach your bank account."
+        : `Out of ${kfs.loan_amount} rupees loan, ${kfs.processing_fee} rupees processing fee is deducted. Exactly ${kfs.net_disbursed} rupees will reach your bank account.`;
 
       if (langCode === "ml") {
-        headline = `ഫീസ്: ${window.formatRupees(LENDER_KFS_DATA.processing_fee)} | അക്കൗണ്ടിൽ എത്തുന്നത്: ${window.formatRupees(LENDER_KFS_DATA.net_disbursed)}`;
-        displayText = `₹50,000 വായ്പയിൽ നിന്ന് ₹3,000 പ്രോസസ്സിംഗ് ഫീസ് കുറച്ച്, ₹47,000 ബാങ്കിൽ നേരിട്ടെത്തും.`;
-        spokenText = `അൻപതിനായിരം രൂപയുടെ വായ്പയിൽ മൂവായിരം രൂപ പ്രോസസ്സിംഗ് ഫീസ് കഴിഞ്ഞ്, നാൽപ്പത്തിയേഴായിരം രൂപ നിങ്ങളുടെ ബാങ്ക് അക്കൗണ്ടിൽ നേരിട്ടെത്തും.`;
+        headline = `ഫീസ്: ${feeFmt} | അക്കൗണ്ടിൽ എത്തുന്നത്: ${netFmt}`;
+        displayText = `${loanFmt} വായ്പയിൽ നിന്ന് ${feeFmt} പ്രോസസ്സിംഗ് ഫീസ് കുറച്ച്, ${netFmt} ബാങ്കിൽ നേരിട്ടെത്തും.`;
+        spokenText = kfs.loan_amount === 50000
+          ? "അൻപതിനായിരം രൂപയുടെ വായ്പയിൽ മൂവായിരം രൂപ പ്രോസസ്സിംഗ് ഫീസ് കഴിഞ്ഞ്, നാൽപ്പത്തിയേഴായിരം രൂപ നിങ്ങളുടെ ബാങ്ക് അക്കൗണ്ടിൽ നേരിട്ടെത്തും."
+          : `${kfs.loan_amount} രൂപ വായ്പയിൽ ${kfs.processing_fee} രൂപ ഫീസ് കഴിഞ്ഞ്, ${kfs.net_disbursed} രൂപ ബാങ്കിൽ എത്തും.`;
       } else if (langCode === "hi") {
-        headline = `फीस: ${window.formatRupees(LENDER_KFS_DATA.processing_fee)} | खाते में: ${window.formatRupees(LENDER_KFS_DATA.net_disbursed)}`;
-        displayText = `₹50,000 लोन में से ₹3,000 प्रोसेसिंग फीस कटकर, ₹47,000 आपके खाते में सीधे जमा होंगे।`;
-        spokenText = `पचास हजार रुपये के लोन में से तीन हजार फीस कटकर सैंतालीस हजार रुपये आपके बैंक में आएंगे।`;
+        headline = `फीस: ${feeFmt} | खाते में: ${netFmt}`;
+        displayText = `${loanFmt} लोन में से ${feeFmt} प्रोसेसिंग फीस कटकर, ${netFmt} आपके खाते में सीधे जमा होंगे।`;
+        spokenText = kfs.loan_amount === 50000
+          ? "पचास हजार रुपये के लोन में से तीन हजार फीस कटकर सैंतालीस हजार रुपये आपके बैंक में आएंगे।"
+          : `${kfs.loan_amount} रुपये के लोन में से ${kfs.processing_fee} रुपये फीस कटकर ${kfs.net_disbursed} रुपये खाते में आएंगे।`;
       } else if (langCode === "ta") {
-        headline = `கட்டணம்: ${window.formatRupees(LENDER_KFS_DATA.processing_fee)} | கணக்கில் சேருவது: ${window.formatRupees(LENDER_KFS_DATA.net_disbursed)}`;
-        displayText = `₹50,000 கடனில் ₹3,000 கட்டணம் போக, ₹47,000 உங்கள் வங்கிக் கணக்கில் நேரடியாக சேரும்.`;
-        spokenText = `ஐம்பதாயிரம் ரூபாய் கடனில் மூவாயிரம் ரூபாய் கட்டணம் போக, நாற்பத்தேழாயிரம் ரூபாய் உங்கள் வங்கியில் சேரும்.`;
+        headline = `கட்டணம்: ${feeFmt} | கணக்கில் சேருவது: ${netFmt}`;
+        displayText = `${loanFmt} கடனில் ${feeFmt} கட்டணம் போக, ${netFmt} உங்கள் வங்கிக் கணக்கில் நேரடியாக சேரும்.`;
+        spokenText = kfs.loan_amount === 50000
+          ? "ஐம்பதாயிரம் ரூபாய் கடனில் மூவாயிரம் ரூபாய் கட்டணம் போக, நாற்பத்தேழாயிரம் ரூபாய் உங்கள் வங்கியில் சேரும்."
+          : `${kfs.loan_amount} ரூபாய் கடனில் ${kfs.processing_fee} ரூபாய் கட்டணம் போக, ${kfs.net_disbursed} ரூபாய் கணக்கில் சேரும்.`;
       }
 
       return {
@@ -324,8 +825,298 @@ const QAEngine = (function() {
       };
     }
 
-    // 5. Out-of-Scope Escalation Handler
-    // Strict Guardrail: Never hallucinate or attempt non-approved answers!
+    // 5. Check Intent: First EMI Date
+    const firstEmiDateKeywords = [
+      "first emi", "emi date", "start date", "due date", "when emi", "when is emi", "first installment",
+      "ആദ്യ തവണ", "തീയതി", "എന്നാണ് തവണ",
+      "पहली किस्त", "तारीख", "ईएमआई कब",
+      "முதல் தவணை", "தேதி", "எப்போது"
+    ];
+    if (firstEmiDateKeywords.some(kw => (/^[a-z\s]+$/.test(kw) ? matchKeyword(query, kw) : query.includes(kw)))) {
+      const dateVal = kfs.first_emi_date;
+      let headline = `First EMI Date: ${dateVal}`;
+      let displayText = `Your first monthly EMI of ${fmtRupees(kfs.monthly_emi)} is scheduled on ${dateVal}.`;
+      let spokenText = `Your first EMI of ${kfs.monthly_emi} rupees is due on ${dateVal}.`;
+
+      if (langCode === "ml") {
+        headline = `ആദ്യ തവണ തീയതി: ${dateVal}`;
+        displayText = `നിങ്ങളുടെ ആദ്യ പ്രതിമാസ തവണ (${fmtRupees(kfs.monthly_emi)}) അടയ്‌ക്കേണ്ട തീയതി ${dateVal} ആണ്.`;
+        spokenText = `നിങ്ങളുടെ ആദ്യ മാസ തവണ ${dateVal} തീയതിയാണ് അടയ്ക്കേണ്ടത്.`;
+      } else if (langCode === "hi") {
+        headline = `पहली किस्त की तारीख: ${dateVal}`;
+        displayText = `आपकी पहली मासिक किस्त (${fmtRupees(kfs.monthly_emi)}) की देय तिथि ${dateVal} है।`;
+        spokenText = `आपकी पहली मासिक किस्त ${dateVal} को देय होगी।`;
+      } else if (langCode === "ta") {
+        headline = `முதல் தவணை தேதி: ${dateVal}`;
+        displayText = `உங்கள் முதல் மாதத் தவணை (${fmtRupees(kfs.monthly_emi)}) செலுத்த வேண்டிய தேதி ${dateVal} ஆகும்.`;
+        spokenText = `உங்கள் முதல் மாதத் தவணை தேதி ${dateVal} ஆகும்.`;
+      }
+
+      return {
+        handler: "APPROVED_FAQ_LOOKUP",
+        matched_intent: "first_emi_date_inquiry",
+        is_escalation: false,
+        raw_query: raw,
+        headline: headline,
+        display_text: displayText,
+        spoken_text: spokenText,
+        badge: `Verified KFS Date (${dateVal})`,
+        icon: "fa-calendar-day"
+      };
+    }
+
+    // 6. Check Intent: Disbursal Bank Account & Mode
+    const bankKeywords = [
+      "which bank", "bank account", "account number", "disbursal mode", "imps", "neft", "rtgs", "sbi",
+      "ഏത് ബാങ്ക്", "അക്കൗണ്ട്", "ബാങ്ക് അക്കൗണ്ട്",
+      "किस बैंक", "किस खाते", "बैंक खाता",
+      "எந்த வங்கி", "வங்கிக் கணக்கு"
+    ];
+    if (bankKeywords.some(kw => (/^[a-z\s]+$/.test(kw) ? matchKeyword(query, kw) : query.includes(kw)))) {
+      const bank = kfs.disbursal_bank_account;
+      const mode = kfs.disbursal_mode;
+      let headline = `Disbursal Account: ${bank}`;
+      let displayText = `Net cash ${fmtRupees(kfs.net_disbursed)} will be sent to ${bank} via ${mode}.`;
+      let spokenText = `Your loan amount of ${kfs.net_disbursed} rupees will be transferred to ${bank} via ${mode}.`;
+
+      if (langCode === "ml") {
+        headline = `വിതരണ അക്കൗണ്ട്: ${bank}`;
+        displayText = `${fmtRupees(kfs.net_disbursed)} തുക ${mode} വഴി ${bank} അക്കൗണ്ടിലേക്ക് അയയ്ക്കും.`;
+        spokenText = `നിങ്ങളുടെ ${bank} അക്കൗണ്ടിലേക്ക് ${mode} വഴി പണം എത്തും.`;
+      } else if (langCode === "hi") {
+        headline = `बैंक खाता: ${bank}`;
+        displayText = `${fmtRupees(kfs.net_disbursed)} की राशि ${mode} के माध्यम से ${bank} में भेजी जाएगी।`;
+        spokenText = `आपकी राशि ${mode} द्वारा ${bank} में जमा की जाएगी।`;
+      } else if (langCode === "ta") {
+        headline = `வங்கிக் கணக்கு: ${bank}`;
+        displayText = `${fmtRupees(kfs.net_disbursed)} தொகை ${mode} மூலம் ${bank} கணக்கில் செலுத்தப்படும்.`;
+        spokenText = `உங்கள் பணம் ${mode} வழியாக ${bank} கணக்கில் சேரும்.`;
+      }
+
+      return {
+        handler: "APPROVED_FAQ_LOOKUP",
+        matched_intent: "disbursal_bank_inquiry",
+        is_escalation: false,
+        raw_query: raw,
+        headline: headline,
+        display_text: displayText,
+        spoken_text: spokenText,
+        badge: `Verified Bank (${mode})`,
+        icon: "fa-building-columns"
+      };
+    }
+
+    // 6.5 Check Intent: Hidden Fees / Outside-KFS Charge Protection (RBI KFS Circular)
+    const hiddenFeeKeywords = [
+      "hidden fee", "hidden fees", "hidden charge", "hidden charges",
+      "any other fee", "any other charge", "surprise fee", "surprise charge",
+      "outside kfs", "outside the kfs", "not in kfs", "undisclosed",
+      "അധിക ചാർജ്", "മറഞ്ഞിരിക്കുന്ന", "ഒളിച്ചുവെച്ച", "മറ്റ് ഫീസ്",
+      "छिपी हुई फीस", "गुप्त शुल्क", "कोई अन्य शुल्क", "अतिरिक्त चार्ज",
+      "மறைமுக கட்டணம்", "மறைமுக", "வேறு கட்டணம்", "கூடுதல் செலவு"
+    ];
+    if (hiddenFeeKeywords.some(kw => (/^[a-z\s]+$/.test(kw) ? matchKeyword(query, kw) : query.includes(kw)))) {
+      const fCharge = fmtRupees(kfs.foreclosure_charge);
+      const feeFmt = fmtRupees(kfs.processing_fee);
+      const lateFmt = fmtRupees(kfs.late_fee_per_day);
+      let headline = "Zero Hidden Fees (No Fee Outside KFS Can Be Charged)";
+      let displayText = `Under RBI KFS Circular (Apr 15, 2024) & RBI Digital Lending Directions 2025, no fee outside the Key Facts Statement can be charged. Your only disclosed fees are Processing Fee (${feeFmt}), Late Penal Charge (${lateFmt}/day if delayed), and Foreclosure (${fCharge}).`;
+      let spokenText = `Under RBI rules, no hidden fee outside your KFS can be charged. Only your disclosed processing fee and late charge apply if delayed.`;
+
+      if (langCode === "ml") {
+        headline = "രഹസ്യ ഫീസുകളൊന്നുമില്ല (KFS-ന് പുറത്ത് ഫീസ് വാങ്ങാൻ പാടില്ല)";
+        displayText = `RBI KFS സർക്കുലർ പ്രകാരം KFS രേഖയിൽ പറയാത്ത യാതൊരു ഫീസും ഈടാക്കാൻ പാടില്ല. പ്രോസസ്സിംഗ് ഫീസ് (${feeFmt}), വൈകിയാൽ പിഴ (${lateFmt}/ദിവസം), ഫോർക്ലോഷർ (${fCharge}) എന്നിവ മാത്രമേ ഉള്ളൂ.`;
+        spokenText = `ആർ ബി ഐ നിയമപ്രകാരം കെ എഫ് എസ് രേഖയ്ക്ക് പുറത്ത് യാതൊരു രഹസ്യ ഫീസും ഈടാക്കാൻ കഴിയില്ല.`;
+      } else if (langCode === "hi") {
+        headline = "कोई छिपा शुल्क नहीं (KFS के बाहर कोई शुल्क नहीं)";
+        displayText = `आरबीआई KFS परिपत्र (15 अप्रैल 2024) के अनुसार, KFS के बाहर कोई भी अन्य शुल्क नहीं लिया जा सकता। केवल प्रोसेसिंग फीस (${feeFmt}), विलंब शुल्क (${lateFmt}/दिन) और फोरक्लोजर (${fCharge}) ही लागू हैं।`;
+        spokenText = `आरबीआई नियमों के अनुसार केएफएस के बाहर कोई भी छिपा शुल्क नहीं लिया जा सकता।`;
+      } else if (langCode === "ta") {
+        headline = "மறைமுக கட்டணம் இல்லை (KFS-க்கு வெளியே கட்டணம் வசூலிக்க முடியாது)";
+        displayText = `ஆர்பிஐ KFS சுற்றறிக்கைப்படி, KFS ஆவணத்தில் இல்லாத எந்தக் கட்டணத்தையும் வசூலிக்க முடியாது. செயலாக்கக் கட்டணம் (${feeFmt}), தாமத அபராதம் (${lateFmt}/நாள்), மற்றும் முன்கூட்டியே அடைப்பு (${fCharge}) மட்டுமே உள்ளன.`;
+        spokenText = `ஆர்பிஐ விதிகளின்படி, KFS ஆவணத்தில் இல்லாத எந்த மறைமுகக் கட்டணமும் வசூலிக்க முடியாது.`;
+      }
+
+      return {
+        handler: "APPROVED_FAQ_LOOKUP",
+        matched_intent: "hidden_fees_inquiry",
+        is_escalation: false,
+        raw_query: raw,
+        headline: headline,
+        display_text: displayText,
+        spoken_text: spokenText,
+        badge: "RBI Protection (No Fee Outside KFS)",
+        icon: "fa-file-shield"
+      };
+    }
+
+    // 6.75 Check Intent: Grievance Redressal Officer (GRO)
+    const groKeywords = [
+      "grievance", "redressal", "gro", "nodal officer", "nodal", "complaint", "ombudsman", "report issue", "escalate complaint",
+      "പരാതി", "ഗ്രീവൻസ്", "ഓംബുഡ്സ്മാൻ", "നോഡൽ",
+      "शिकायत", "नोडल", "शिकायत अधिकारी", "लोकपाल",
+      "புகார்", "குறைதீர்ப்பு", "அதிகாரி"
+    ];
+    if (groKeywords.some(kw => (/^[a-z\s]+$/.test(kw) ? matchKeyword(query, kw) : query.includes(kw)))) {
+      const gro = kfs.grievance_redressal_officer || {
+        name: "Meera Menon",
+        phone: "+91 1800-419-5521",
+        email: "gro@bharatvikas-demo.in",
+        designation: "Grievance Redressal Officer (GRO)"
+      };
+      let headline = `Grievance Redressal Officer (GRO): ${gro.name}`;
+      let displayText = `For any complaint or dispute, contact ${gro.name} (${gro.designation || 'GRO'}) at ${gro.phone} or ${gro.email}. If unresolved within 30 days, you may escalate to the RBI Integrated Ombudsman (CMS portal / 14448).`;
+      let spokenText = `For any grievance, you can contact the Grievance Redressal Officer ${gro.name} at ${gro.phone}.`;
+
+      if (langCode === "ml") {
+        headline = `പരാതി പരിഹാര ഓഫീസർ (GRO): ${gro.name}`;
+        displayText = `പരാതികൾക്കായി ${gro.name} (${gro.designation || 'GRO'}) എന്ന ഓഫീസറെ ${gro.phone} എന്ന നമ്പറിലോ ${gro.email} എന്ന വിലാസത്തിലോ ബന്ധപ്പെടാം. 30 ദിവസത്തിനുള്ളിൽ പരിഹാരമായില്ലെങ്കിൽ RBI ഓംബുഡ്സ്മാനെ (14448) സമീപിക്കാം.`;
+        spokenText = `പരാതികൾക്കായി ഗ്രീവൻസ് ഓഫീസർ ${gro.name}-നെ ${gro.phone} എന്ന നമ്പറിൽ ബന്ധപ്പെടാം.`;
+      } else if (langCode === "hi") {
+        headline = `शिकायत निवारण अधिकारी (GRO): ${gro.name}`;
+        displayText = `किसी भी शिकायत के लिए ${gro.name} (${gro.designation || 'GRO'}) से ${gro.phone} या ${gro.email} पर संपर्क करें। 30 दिनों में समाधान न होने पर आप आरबीआई लोकपाल (14448) से शिकायत कर सकते हैं।`;
+        spokenText = `शिकायत के लिए आप अधिकारी ${gro.name} से ${gro.phone} पर संपर्क कर सकते हैं।`;
+      } else if (langCode === "ta") {
+        headline = `குறைதீர்ப்பு அதிகாரி (GRO): ${gro.name}`;
+        displayText = `புகார்களுக்கு ${gro.name} (${gro.designation || 'GRO'}) அவர்களை ${gro.phone} அல்லது ${gro.email} மூலம் தொடர்புகொள்ளலாம். 30 நாட்களில் தீர்வு இல்லையென்றால் RBI குறைதீர்ப்பாளரை (14448) அணுகலாம்.`;
+        spokenText = `புகார்களுக்கு குறைதீர்ப்பு அதிகாரி ${gro.name} அவர்களை ${gro.phone} என்ற எண்ணில் தொடர்புகொள்ளவும்.`;
+      }
+
+      return {
+        handler: "APPROVED_FAQ_LOOKUP",
+        matched_intent: "gro_inquiry",
+        is_escalation: false,
+        raw_query: raw,
+        grievance_officer: gro,
+        headline: headline,
+        display_text: displayText,
+        spoken_text: spokenText,
+        badge: `RBI GRO Helpline (${gro.phone})`,
+        icon: "fa-headset"
+      };
+    }
+
+    // 7. Check Intent: APR / Annual Percentage Rate (Nominal vs True RBI IRR APR)
+    const aprKeywords = [
+      "apr", "annual percentage", "interest rate", "rate of interest", "what is the interest", "interest",
+      "പലിശ നിരക്ക്", "പലിശ",
+      "ब्याज दर", "ब्याज", "एपीआर",
+      "வட்டி விகிதம்", "வட்டி"
+    ];
+    if (aprKeywords.some(kw => (/^[a-z\s]+$/.test(kw) ? matchKeyword(query, kw) : query.includes(kw)))) {
+      const apr = kfs.annual_percentage_rate;
+      const summary = calcSummary(kfs);
+      const effApr = summary.effective_apr_formatted || `${summary.effective_apr_percent}% p.a.`;
+      const mismatchNote = summary.apr_mismatch_warning
+        ? ` APR Mismatch Warning: Printed APR (${apr}) omits the ${fmtRupees(kfs.processing_fee)} upfront fee; true all-inclusive RBI IRR APR on ${fmtRupees(kfs.net_disbursed)} net disbursed is ${effApr}.`
+        : '';
+
+      let headline = `Nominal Rate: ${apr} | True RBI APR (IRR): ${effApr}`;
+      let displayText = `Nominal interest on ${fmtRupees(kfs.loan_amount)} is ${apr} (IRR ~${summary.nominal_irr_formatted}), while true all-inclusive RBI APR on ${fmtRupees(kfs.net_disbursed)} net disbursed is ${effApr} (total credit cost: ${fmtRupees(summary.total_credit_cost)}).${mismatchNote}`;
+      let spokenText = summary.apr_mismatch_warning
+        ? `Warning: the printed nominal rate is ${apr}, but with the ${kfs.processing_fee} rupees upfront fee deducted, the true all-inclusive RBI APR is ${summary.effective_apr_percent} percent per annum.`
+        : `The true all-inclusive annual percentage rate is ${summary.effective_apr_percent} percent per annum.`;
+
+      if (langCode === "ml") {
+        headline = `പ്രിന്റഡ് നിരക്ക്: ${apr} | യഥാർത്ഥ RBI APR: ${effApr}`;
+        displayText = `${fmtRupees(kfs.loan_amount)} വായ്പയിലെ സാധാരണ പലിശ ${apr} ആണെങ്കിലും, ${fmtRupees(kfs.processing_fee)} ഫീസ് കുറച്ച് കയ്യിൽ കിട്ടുന്ന ${fmtRupees(kfs.net_disbursed)} പ്രകാരം യഥാർത്ഥ RBI APR ${effApr} ആണ്.${summary.apr_mismatch_warning ? ' (APR Mismatch Warning: പ്രിന്റ് ചെയ്ത നിരക്ക് യഥാർത്ഥ IRR-നേക്കാൾ കുറവാണ്)' : ''}`;
+        spokenText = summary.apr_mismatch_warning
+          ? `ശ്രദ്ധിക്കുക: പ്രിന്റ് ചെയ്ത പലിശ നിരക്ക് ${apr} ആണെങ്കിലും, പ്രോസസ്സിംഗ് ഫീസ് കൂടി കണക്കാക്കുമ്പോൾ യഥാർത്ഥ ആർ ബി ഐ എ പി ആർ ${summary.effective_apr_percent} ശതമാനമാണ്.`
+          : `ഈ വായ്പയുടെ യഥാർത്ഥ വാർഷിക പലിശ നിരക്ക് ${summary.effective_apr_percent} ശതമാനമാണ്.`;
+      } else if (langCode === "hi") {
+        headline = `नामांकित दर: ${apr} | वास्तविक RBI APR: ${effApr}`;
+        displayText = `${fmtRupees(kfs.loan_amount)} पर नामांकित ब्याज दर ${apr} है, लेकिन ${fmtRupees(kfs.processing_fee)} अग्रिम फीस कटने के बाद ${fmtRupees(kfs.net_disbursed)} पर वास्तविक RBI IRR APR ${effApr} है।${summary.apr_mismatch_warning ? ' (APR Mismatch Warning: मुद्रित APR वास्तविक IRR से कम है)' : ''}`;
+        spokenText = summary.apr_mismatch_warning
+          ? `ध्यान दें: लोन पर मुद्रित ब्याज दर ${apr} है, लेकिन प्रोसेसिंग फीस जोड़ने पर वास्तविक आरबीआई एपीआर ${summary.effective_apr_percent} प्रतिशत सालाना है।`
+          : `इस लोन की वास्तविक वार्षिक ब्याज दर ${summary.effective_apr_percent} प्रतिशत सालाना है।`;
+      } else if (langCode === "ta") {
+        headline = `அச்சிடப்பட்ட வட்டி: ${apr} | உண்மையான RBI APR: ${effApr}`;
+        displayText = `${fmtRupees(kfs.loan_amount)} கடனுக்கு வட்டி ${apr} என்றாலும், ${fmtRupees(kfs.processing_fee)} கட்டணம் கழிந்த பின் ${fmtRupees(kfs.net_disbursed)} அடிப்படையில் உண்மையான RBI IRR APR ${effApr} ஆகும்.${summary.apr_mismatch_warning ? ' (APR Mismatch Warning: அச்சிடப்பட்ட APR உண்மையான IRR-ஐ விடக் குறைவு)' : ''}`;
+        spokenText = summary.apr_mismatch_warning
+          ? `கவனம்: அச்சிடப்பட்ட வட்டி ${apr} என்றாலும், செயலாக்கக் கட்டணம் சேர்த்த உண்மையான ஆர்பிஐ ஏபிஆர் ${summary.effective_apr_percent} சதவீதம் ஆகும்.`
+          : `இந்தக் கடனின் உண்மையான ஆண்டு வட்டி விகிதம் ${summary.effective_apr_percent} சதவீதம் ஆகும்.`;
+      }
+
+      return {
+        handler: "APPROVED_FAQ_LOOKUP",
+        matched_intent: "apr_inquiry",
+        is_escalation: false,
+        apr_mismatch_warning: summary.apr_mismatch_warning,
+        raw_query: raw,
+        calculation: {
+          days: kfs.tenure_months,
+          ratePerDay: summary.effective_apr_percent,
+          totalLateFee: summary.total_credit_cost,
+          formula: `IRR(${fmtRupees(kfs.net_disbursed)}, ${fmtRupees(kfs.monthly_emi)}, ${kfs.tenure_months}m) = ${effApr}`
+        },
+        headline: headline,
+        display_text: displayText,
+        spoken_text: spokenText,
+        badge: summary.apr_mismatch_warning ? `⚠ APR Mismatch (${apr} vs ${effApr})` : `Verified RBI APR (${effApr})`,
+        icon: summary.apr_mismatch_warning ? "fa-triangle-exclamation" : "fa-percent"
+      };
+    }
+
+    // 8. Check Intent: Monthly EMI & Total Repayable
+    const emiTotalKeywords = [
+      "total repay", "total repayable", "total payable", "total amount", "total cost",
+      "monthly emi", "emi", "tenure", "how many months", "installment",
+      "പ്രതിമാസ തവണ", "ആകെ തിരിച്ചടവ്", "കാലാവധി", "തവണ",
+      "मासिक किस्त", "ईएमआई", "कुल भुगतान", "कुल राशि", "कितने महीने",
+      "மாதத் தவணை", "மொத்த தொகை", "திருப்பிச் செலுத்த", "எத்தனை மாதம்"
+    ];
+    if (emiTotalKeywords.some(kw => (/^[a-z\s]+$/.test(kw) ? matchKeyword(query, kw) : query.includes(kw)))) {
+      const summary = calcSummary(kfs);
+      const emiFmt = fmtRupees(kfs.monthly_emi);
+      const totalFmt = fmtRupees(summary.total_repayable);
+      const costFmt = fmtRupees(summary.total_credit_cost);
+
+      let headline = `EMI: ${emiFmt}/mo | Total Repayable: ${totalFmt}`;
+      let displayText = `You pay ${emiFmt} every month for ${kfs.tenure_months} months. Total repayable is ${totalFmt} (${summary.total_repayable_formula}; total credit cost: ${costFmt}).`;
+      let spokenText = `Your monthly EMI is ${kfs.monthly_emi} rupees for ${kfs.tenure_months} months. The total amount you repay is ${summary.total_repayable} rupees.`;
+
+      if (langCode === "ml") {
+        headline = `പ്രതിമാസ തവണ: ${emiFmt} | ആകെ തിരിച്ചടവ്: ${totalFmt}`;
+        displayText = `${kfs.tenure_months} മാസത്തേക്ക് പ്രതിമാസം ${emiFmt} അടയ്ക്കണം. ആകെ തിരിച്ചടയ്‌ക്കേണ്ട തുക ${totalFmt} (${summary.total_repayable_formula}).`;
+        spokenText = kfs.monthly_emi === 4600 && kfs.tenure_months === 12
+          ? "പ്രതിമാസ തവണ നാലായിരത്തി അറുന്നൂറ് രൂപയാണ്, പന്ത്രണ്ട് മാസത്തേക്ക്. ആകെ തിരിച്ചടവ് അൻപത്തയ്യായിരത്തി ഇരുനൂറ് രൂപയാണ്."
+          : `പ്രതിമാസ തവണ ${kfs.monthly_emi} രൂപയാണ്, ${kfs.tenure_months} മാസത്തേക്ക്. ആകെ തിരിച്ചടവ് ${summary.total_repayable} രൂപയാണ്.`;
+      } else if (langCode === "hi") {
+        headline = `मासिक किस्त: ${emiFmt} | कुल भुगतान: ${totalFmt}`;
+        displayText = `${kfs.tenure_months} महीनों तक प्रति माह ${emiFmt} देना होगा। कुल देय राशि ${totalFmt} (${summary.total_repayable_formula})।`;
+        spokenText = `आपकी मासिक किस्त ${kfs.monthly_emi} रुपये है और ${kfs.tenure_months} महीनों में कुल ${summary.total_repayable} रुपये चुकाने होंगे।`;
+      } else if (langCode === "ta") {
+        headline = `மாதத் தவணை: ${emiFmt} | மொத்தத் தொகை: ${totalFmt}`;
+        displayText = `${kfs.tenure_months} மாதங்களுக்கு மாதம் ${emiFmt} செலுத்த வேண்டும். மொத்த திருப்பிச் செலுத்தும் தொகை ${totalFmt} (${summary.total_repayable_formula}).`;
+        spokenText = kfs.monthly_emi === 4600 && kfs.tenure_months === 12
+          ? "மாதத் தவணை நான்காயிரத்து அறுநூறு ரூபாய், பன்னிரண்டு மாதங்களுக்கு. மொத்தத் தொகை ஐம்பத்தைந்தாயிரத்து இருநூறு ரூபாய் ஆகும்."
+          : `மாதத் தவணை ${kfs.monthly_emi} ரூபாய், ${kfs.tenure_months} மாதங்களுக்கு. மொத்தத் தொகை ${summary.total_repayable} ரூபாய்.`;
+      }
+
+      return {
+        handler: "APPROVED_FAQ_LOOKUP",
+        matched_intent: "emi_total_repayable_inquiry",
+        is_escalation: false,
+        raw_query: raw,
+        calculation: {
+          days: kfs.tenure_months,
+          ratePerDay: kfs.monthly_emi,
+          totalLateFee: summary.total_repayable,
+          formula: summary.total_repayable_formula
+        },
+        headline: headline,
+        display_text: displayText,
+        spoken_text: spokenText,
+        badge: `Deterministic EMI (${kfs.tenure_months} Months)`,
+        icon: "fa-calendar-check"
+      };
+    }
+
+    // 9. Out-of-Scope Escalation Handler
+    return buildEscalationResponse(raw, langCode);
+  }
+
+  function buildEscalationResponse(raw, langCode) {
     let escTitle = "Routed to a Human Loan Officer";
     let escDesc = "This inquiry is outside verified automated KFS facts. A relationship manager will contact you. Your loan progress is not blocked.";
     let spokenEsc = "We have routed this question to a human loan officer. Your loan progress continues safely.";
@@ -357,11 +1148,20 @@ const QAEngine = (function() {
     };
   }
 
-  return {
-    processQuery: processQuery
+  const exported = {
+    processQuery: processQuery,
+    extractDays: extractDays,
+    parseSpokenAmount: parseSpokenAmount,
+    ML_DAY_WORDS: ML_DAY_WORDS,
+    ML_FEE_WORDS: ML_FEE_WORDS,
+    TA_DAY_WORDS: TA_DAY_WORDS,
+    TA_FEE_WORDS: TA_FEE_WORDS
   };
-})();
 
-if (typeof window !== 'undefined') {
-  window.QAEngine = QAEngine;
-}
+  if (typeof window !== 'undefined') {
+    window.QAEngine = exported;
+  }
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = exported;
+  }
+})(typeof window !== 'undefined' ? window : globalThis);

@@ -1,99 +1,54 @@
-# KFS Vaani (കീ ഫാക്ട്സ് സ്റ്റേറ്റ്മെന്റ് വാണി / केएफएस वाणी)
+# KFS Vaani (കീ ഫാക്ട്സ് സ്റ്റേറ്റ്മെന്റ് വാണി / केएफएस वाणी / KFS வாணி)
 ### Vernacular Voice Acknowledgement Assistant for Digital Loan Key Facts Statements (KFS)
 
 > **Regulatory Alignment**: Supplements the written Key Facts Statement (KFS) and e-Sign under Reserve Bank of India (RBI) Digital Lending Directives; does not replace them.
 
 ---
 
-## 🌟 Key Features & Strict Guardrails
+## 🌟 Architecture & Guardrails
 
-1. **Deterministic Lender Data Only**
-   - Strictly references the immutable lender KFS JSON object (`loan_amount: ₹50,000`, `processing_fee: ₹3,000`, `net_disbursed: ₹47,000`, `monthly_emi: ₹4,600`, `tenure_months: 12`, `late_fee_per_day: ₹150`, `cooling_off_days: 3`, `foreclosure_charge: ₹0`).
-   - Zero LLM generation or estimation of financial values. All numbers come exclusively from the verified data model or deterministic JavaScript arithmetic.
+1. **Deterministic Lender Data & Real IRR APR Math (`kfs-data.js`)**
+   - Default loan (`LENDER_KFS_DATA`): Radhika Nair — `unique_proposal_id: "PROP-BVMC-2026-9921"`, `kfs_validity_working_days: 3`, `loan_amount: ₹50,000`, `processing_fee: ₹3,000`, `net_disbursed: ₹47,000`, `monthly_emi: ₹4,600`, `tenure_months: 12`, `late_fee_per_day: ₹150`, `cooling_off_days: 3`, `foreclosure_charge: ₹0`, `annual_percentage_rate: "18.5% p.a."`, `first_emi_date: "05-Jan-2027"`, `disbursal_bank_account: "State Bank of India (A/C ending in 4921)"`, `direct_bank_disbursal_verified: true`, and `grievance_redressal_officer`.
+   - Includes `calculateEffectiveAPR(netDisbursed, monthlyEmi, tenureMonths)` IRR solver (computing `30.78% p.a.` on ₹47,000 net disbursed vs `18.5% p.a.` nominal rate on ₹50,000 and automatically flagging **APR Mismatch Warning** when printed APR is lower), `calculateCoolingOffPayoff()`, `calculateLateFee()`, and `calculateLoanSummary()`.
+   - Regulatory Baselines (`RBI_REGULATORY_BASELINES`): `RBI KFS Circular Apr 15, 2024`, `RBI Digital Lending Directions 2025`, `RBI Penal Charges Fair Lending Practice`, `RBI Nov 2026 Pseudo-Consent Guidance`.
+   - Supports multi-loan profiles (`SAMPLE_KFS_PROFILES`) and custom KFS JSON testing in the Judge / Lender Inspector Drawer.
+   - Zero LLM invention or modification of rupee figures, formulas, or KFS terms.
 
-2. **Zero-LLM Rule-Based Q&A Engine**
-   - Pure keyword, regex, and intent pattern matching.
-   - **Late Payment Calculator**: Deterministically parses delay days $N$ and computes $N \times ₹150$.
-   - **Approved FAQ Lookup**: Answers questions about pre-closure (foreclosure charge is strictly ₹0) and cooling-off period (3 calendar days) directly from verified text.
-   - **Out-of-Scope Escalation**: Queries outside verified facts trigger a *"Routed to a Human Loan Officer"* banner with zero guessing.
+2. **Deterministic Q&A First + Optional 24×7 Fact-Fenced Hybrid AI (`qa-engine.js` & `server.js`)**
+   - **Zero-Key Deterministic Mode (Default)**: `QAEngine.processQuery()` runs first on every question using word-boundary regexes (`extractDays` for 1–365 days across English, Malayalam, Hindi, Tamil, and Manglish/Hinglish/Tanglish variants), polite clarification when delay days are missing (`needs_clarification: true`), RBI-compliant FAQs (Penal charge non-capitalization rule, Cooling-off exit payoff for `N` days held with proportionate APR + ₹0 penalty, Foreclosure, Processing Fee/Net Cash, Nominal vs True RBI IRR APR, Monthly EMI & Total Repayable, First EMI Date, Disbursal Bank/Mode, Grievance Redressal Officer, and Hidden Fees protection), and non-blocking Human Loan Officer escalation.
+   - **Optional Hybrid AI Mode (`GEMINI_API_KEY`)**: If `GEMINI_API_KEY` is configured in environment / `.env`, open-ended or conversational queries on Screen 3 (`POST /api/agent`) invoke Gemini with a strict fact-fenced system prompt containing only the active KFS JSON, deterministic loan summary, late-fee math table, and the last 6 conversation turns. When absent or offline, it falls back cleanly to deterministic escalation with zero errors.
 
-3. **Voice + Screen Together**
-   - High-contrast, 48px+ thumb-friendly UI cards designed for small-town shopkeepers on budget Android phones.
-   - Real-time Web Speech API audio synchronized with visual live captions and prominent rupee value cards to eliminate audio ambiguity in noisy environments.
-   - Graceful fallback: If native regional TTS voices are absent in the OS/browser, caption-only mode and one-tap question chips keep the flow functional.
+3. **Voice + Screen Together Across 4 Languages (`translations.js`, `audio-engine.js`)**
+   - Supports **Malayalam (മലയാളം - priority)**, **English**, **Hindi (हिन्दी)**, and **Tamil (தமிழ்)**.
+   - Preserves high-contrast visual digits (`₹50,000`, `₹47,000`, `₹450`) while speaking numbers in Malayalam/Tamil words (`ML_FEE_WORDS`, `TA_FEE_WORDS`).
+   - `AudioEngine.hasNativeVoiceFor()` uses strict BCP-47 language tag and full-keyword matching so regional TTS cleanly uses the `Audio()` online fallback when Windows lacks native `ml-IN` or `ta-IN` voices, with caption-only fallback if offline.
 
-4. **Malayalam Speech Pronunciation & Fallback Engine**
-   - **Visual vs Spoken**: High-contrast digits (`₹50,000, ₹3,000, ₹47,000, ₹4,600, ₹150, ₹450`) are kept on-screen for instant clarity, while every spoken TTS string writes all numbers in authentic Malayalam words (`അൻപതിനായിരം രൂപ, മൂവായിരം രൂപ, നാൽപ്പത്തിയേഴായിരം രൂപ, നാലായിരത്തി അറുന്നൂറ് രൂപ, പന്ത്രണ്ട് മാസം, നൂറ്റമ്പത് രൂപ, നാനൂറ്റമ്പത് രൂപ, മൂന്ന് ദിവസം, പൂജ്യം രൂപ`).
-   - **Windows Regional Voice Fallback**: When `lang === 'ml'`, the engine queries `speechSynthesis.getVoices()` for an `ml-IN` voice. If Windows does not have a native Malayalam voice installed, an automatic `Audio()` online TTS fallback (`https://translate.google.com/translate_tts?ie=UTF-8&tl=ml&client=tw-ob&q=...`) plays crystal-clear vernacular speech, with automatic fallback to captions/Web Speech if offline.
-   - **Card Tap-to-Speak**: Borrowers can tap any individual card on Screen 2 to hear its specific vernacular breakdown.
-
-5. **Non-Blocking Safety Architecture**
-   - Loan disbursal is never halted by comprehension checks.
-   - In Screen 4 (Scenario Check), a borrower missing a question twice triggers `human_agent_needed: true` in the final audit record and continues forward to Screen 5.
-
-6. **Multi-Vernacular Support**
-   - **Malayalam (മലയാളം)** (Priority)
-   - **English (India)**
-   - **Hindi (हिन्दी)**
-   - **Tamil (தமிழ்)**
-   - All vernacular text marked: *"demo translation, to be checked by a native speaker"*.
-
-7. **Collapsible Judge / Lender Inspector Drawer**
-   - Bottom drawer accessible on every screen with live tabs:
-     - **Raw KFS JSON**: The immutable lender data source.
-     - **Real-Time Events**: Live log of intent parsing, function calls, and state transitions.
-     - **Live Audit JSON**: Dynamic payload constructed in real time.
-     - **Diagnostics & Fast Navigation**: Jump to any screen for fast evaluation.
-
----
-
-## 📱 User Flow (Screens 1 to 5)
-
-- **Screen 1: Language & Consent**
-  - Pre-Disbursal Voice Verification header.
-  - Large language cards (Malayalam, English, Hindi, Tamil).
-  - Mandatory audio-recording consent toggle.
-- **Screen 2: Spoken KFS Summary**
-  - Automated read-aloud of 4 core figures:
-    - Total Loan Amount: **₹50,000**
-    - Processing Fee: **₹3,000** (Deducted upfront)
-    - Cash in Bank: **₹47,000** (Net Disbursed)
-    - Monthly EMI: **₹4,600** (12 Months)
-  - Interactive tap-to-speak on individual cards + replay button with audio wave & live captions.
-- **Screen 3: Voice Q&A & "What-If" Calculator**
-  - Large microphone button (Hold-to-speak / Tap-to-speak).
-  - Clickable sample question chips for silent testing:
-    - *"What if my EMI is 3 days late?"* $\to$ $3 \times ₹150 = ₹450$ (spoken in Malayalam as നാനൂറ്റമ്പത് രൂപ).
-    - *"What if I am 5 days late?"* $\to$ $5 \times ₹150 = ₹750$.
-    - *"Can I close loan early? Any fee?"* $\to$ Foreclosure charge: ₹0 (പൂജ്യം രൂപ).
-    - *"What is cooling-off period?"* $\to$ 3 calendar days (മൂന്ന് ദിവസം).
-    - *"Can you waive my interest rate?"* $\to$ Escalation to Human Loan Officer.
-- **Screen 4: Non-Blocking 2-Question Scenario Check**
-  - Q1: *"How much actual cash will reach your bank account today?"* (₹47,000).
-  - Q2: *"If your monthly EMI is 3 days late, how much extra fee applies?"* (₹450).
-  - Answer via voice or tap. Replays explanation on first miss; sets `agent_escalation: true` and continues on second miss.
-- **Screen 5: Acknowledgement Record**
-  - Formal audit record with `session_id`, `language_used`, `terms_covered`, `user_transcript`, `replays_triggered`, `agent_flagged`, `consent_timestamp`, and `disbursal_status: "PROCEED_TO_ESIGN"`.
-  - Copy / Download JSON button and simulated digital e-Sign transition.
+4. **Voice Teach-Back & Hard Consent/Hold Gate (`app.js`)**
+   - **Screen 3**: Hold/Tap-to-Speak mic, editable text input + Send button, 5 quick sample question chips, and a multi-turn conversation thread (`#qa-response-area`).
+   - **Screen 4**: Non-blocking 2-question scenario check with **Voice Teach-Back** (`QAEngine.parseSpokenAmount` parsing digits and vernacular number words) alongside tap fallback buttons.
+   - **Screen 5**: Enforces `disbursal_status: "HOLD_FOR_HUMAN_AGENT"` and disables direct e-Sign completion whenever `human_agent_needed === true` or a scenario check is failed twice; computes real canonical SHA-256 (`crypto.subtle.digest('SHA-256', ...)`) with an on-screen **Verify Record Integrity** check and server persistence via `POST /api/audit` (`data/audit-records.json`).
 
 ---
 
 ## 🐳 Docker Setup & Local Execution
 
 > [!NOTE]
-> **Zero Configuration**: **0 API keys or `.env` files are needed** to run `docker compose up --build` at `http://localhost:8080`.
+> **Zero Required API Keys**: `docker compose up --build` boots cleanly on `http://localhost:8080` with **0 API keys** and **no `.env` file required**.
 
-### 1. Run with Docker Compose (Recommended)
+### 1. Run with Docker Compose (Zero-Key Deterministic Mode)
 
 ```bash
-# Navigate to the project directory
 cd C:\Users\FUJITSU\.gemini\antigravity\scratch\kfs-vaani
-
-# Build and start container in detached mode
 docker compose up --build -d
+# Open http://localhost:8080
+```
 
-# Open in any browser:
-# http://localhost:8080
+To enable the optional **24×7 Hybrid AI Agent** fallback for conversational Screen 3 questions, copy `.env.example` to `.env` and set `GEMINI_API_KEY`:
+
+```bash
+cp .env.example .env
+# Edit .env and add GEMINI_API_KEY=your_key_here
+docker compose up --build -d
 ```
 
 To stop the container:
@@ -101,30 +56,40 @@ To stop the container:
 docker compose down
 ```
 
-### 2. Standalone Local Web Server (Alternative)
+### 2. Run Directly with Node.js (v20+)
 
 ```bash
-cd C:\Users\FUJITSU\.gemini\antigravity\scratch\kfs-vaani
-python -m http.server 8088
-# Open http://localhost:8088
+npm install
+npm start
+# Open http://localhost:8080
+```
+
+### 3. Run Automated Regression Tests
+
+```bash
+node --test tests/*.test.js
 ```
 
 ---
 
 ## 📂 File Structure
 
-```
+```text
 kfs-vaani/
-├── Dockerfile                 # Lightweight Nginx Alpine container definition
-├── docker-compose.yml         # Container service configuration mapping 8080:80
-├── .env.example               # Example port configuration (PORT=8080)
-├── index.html                 # Semantic mobile-first HTML shell & inspector drawer
-├── styles.css                 # High-contrast CSS, 48px+ touch targets, mobile viewport
-├── kfs-data.js                # Immutable verified lender KFS JSON & math functions
-├── translations.js            # Malayalam, English, Hindi, Tamil strings & TTS scripts
-├── audio-engine.js            # Web Speech API TTS, captions sync & Malayalam audio fallback
-├── speech-recognition.js      # Web Speech API Voice input & fallback handling
-├── qa-engine.js               # Deterministic rule-based intent router (Zero LLM)
-├── app.js                     # State machine, screen navigation & audit logger
-└── README.md                  # System documentation & compliance specifications
+├── Dockerfile                 # Node 20 Alpine image running Express server on port 8080
+├── docker-compose.yml         # Maps 8080:8080 with optional GEMINI_API_KEY env pass-through
+├── package.json               # Express dependency and node --test script
+├── .env.example               # PORT=8080 and optional GEMINI_API_KEY= (empty by default)
+├── server.js                  # Express static server, /api/health, /api/agent, /api/audit
+├── index.html                 # Mobile-first 5-screen HTML shell & Judge Inspector drawer
+├── styles.css                 # High-contrast 48px+ touch target styling
+├── kfs-data.js                # KFS dataset, multi-loan profiles, summary math, SHA-256 helpers
+├── translations.js            # Malayalam, English, Hindi, Tamil UI & TTS scripts
+├── qa-engine.js               # Deterministic rule-based Q&A, day/amount parsers (Node + Browser)
+├── audio-engine.js            # Web Speech API, strict native-voice check & Audio() TTS fallback
+├── speech-recognition.js      # Web Speech API microphone input wrapper
+├── app.js                     # 5-screen state machine, voice teach-back, hold gate, Inspector
+├── tests/
+│   └── qa-engine.test.js      # Automated unit & API regression tests (node --test)
+└── README.md                  # Documentation & run instructions
 ```

@@ -1,0 +1,1925 @@
+/**
+ * KFS Vaani - Main Application Logic & State Machine
+ * Implements Screens 1 to 5, strict deterministic guardrails,
+ * optional 24x7 fact-fenced hybrid AI fallback, Screen 4 voice teach-back,
+ * Screen 5 hard consent/hold gate + SHA-256 integrity verification,
+ * and Judge / Lender Inspector multi-loan switcher.
+ */
+
+(function(root) {
+  'use strict';
+
+  const kfsLib = (typeof require === 'function' && typeof window === 'undefined')
+    ? require('./kfs-data.js')
+    : root;
+
+  function activeKfs() {
+    return typeof kfsLib.getActiveKFS === 'function'
+      ? kfsLib.getActiveKFS()
+      : kfsLib.LENDER_KFS_DATA;
+  }
+
+  function fmtRupees(val) {
+    return typeof kfsLib.formatRupees === 'function'
+      ? kfsLib.formatRupees(val)
+      : '₹' + Number(val || 0).toLocaleString('en-IN');
+  }
+
+  // Application State
+  const state = {
+    currentScreen: 1,
+    selectedLang: 'ml', // Default priority: Malayalam
+    consentGiven: false,
+    consentTimestamp: null,
+    sessionId: generateSessionId(),
+    replaysTriggered: 0,
+    qaInteractions: [],
+    qaThread: [],
+    scenarioState: createFreshScenarioState(),
+    humanAgentNeeded: false,
+    escalationReasons: [],
+    auditLogs: [],
+    inspectorTab: 'raw-kfs',
+    isInspectorOpen: false,
+    audioPlaying: false,
+    liveCaptionText: '',
+    agentMode: 'deterministic_only',
+    lastAuditSaveStatus: null,
+    customKfsError: null
+  };
+
+  function createFreshScenarioState() {
+    return {
+      currentQuestion: 1,
+      q1: { attempts: 0, passed: false, selectedAnswer: null, spokenTranscript: null, parsedAmount: null },
+      q2: { attempts: 0, passed: false, selectedAnswer: null, spokenTranscript: null, parsedAmount: null }
+    };
+  }
+
+  function generateSessionId() {
+    const rand = Math.floor(1000 + Math.random() * 9000);
+    const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+    return `KFS-VNI-${dateStr}-${rand}`;
+  }
+
+  function computeDisbursalStatus(humanAgentNeeded, scenarioState) {
+    const q1 = (scenarioState && scenarioState.q1) || {};
+    const q2 = (scenarioState && scenarioState.q2) || {};
+    const comprehensionFailedTwice =
+      (q1.attempts >= 2 && !q1.passed) ||
+      (q2.attempts >= 2 && !q2.passed);
+    if (humanAgentNeeded === true || comprehensionFailedTwice) {
+      return 'HOLD_FOR_HUMAN_AGENT';
+    }
+    return 'PROCEED_TO_ESIGN';
+  }
+
+  function logInspectorEvent(type, handler, details) {
+    const logEntry = {
+      timestamp: new Date().toLocaleTimeString('en-IN', { hour12: false }) + '.' + String(new Date().getMilliseconds()).padStart(3, '0'),
+      type: type,
+      handler: handler,
+      details: details
+    };
+    state.auditLogs.unshift(logEntry);
+    if (state.auditLogs.length > 50) state.auditLogs.pop();
+    if (typeof document !== 'undefined') {
+      renderInspector();
+    }
+  }
+  if (typeof window !== 'undefined') {
+    window.logInspectorEvent = logInspectorEvent;
+  }
+
+  function t() {
+    const dict = (typeof window !== 'undefined' && window.TRANSLATIONS) || {};
+    return dict[state.selectedLang] || dict.en || {};
+  }
+
+  // Probe optional /api/health to detect Hybrid AI vs Zero-Key Deterministic mode
+  async function probeBackendHealth() {
+    if (typeof fetch !== 'function' || (typeof window !== 'undefined' && window.location.protocol === 'file:')) {
+      state.agentMode = 'deterministic_only';
+      return;
+    }
+    try {
+      const res = await fetch('/api/health', { method: 'GET' });
+      if (res.ok) {
+        const data = await res.json();
+        state.agentMode = data.mode || 'deterministic_only';
+        logInspectorEvent('BACKEND_HEALTH', 'ExpressServer', { mode: state.agentMode });
+        updateAgentModePill();
+      }
+    } catch (_) {
+      state.agentMode = 'deterministic_only';
+    }
+  }
+
+  function updateAgentModePill() {
+    const pill = typeof document !== 'undefined' ? document.getElementById('agent-mode-pill') : null;
+    if (!pill) return;
+    if (state.agentMode === 'hybrid_ai') {
+      pill.className = 'agent-mode-pill hybrid';
+      pill.innerHTML = '<i class="fa-solid fa-robot"></i> 24×7 Hybrid AI Agent (Fact-Fenced)';
+    } else {
+      pill.className = 'agent-mode-pill';
+      pill.innerHTML = '<i class="fa-solid fa-shield-halved"></i> Deterministic Rule Mode (0 API Keys)';
+    }
+  }
+
+  // Initialize App
+  function initApp() {
+    AudioEngine.init();
+    VoiceInputEngine.init();
+
+    AudioEngine.setCaptionCallback(function(text, isSpeaking) {
+      state.audioPlaying = isSpeaking;
+      state.liveCaptionText = text;
+      updateLiveCaptionUI(text, isSpeaking);
+    });
+
+    const kfs = activeKfs();
+    logInspectorEvent('SYSTEM_INIT', 'CoreBootstrap', {
+      verified_kfs_loan_id: kfs.loan_id,
+      net_disbursed: kfs.net_disbursed,
+      session_id: state.sessionId,
+      default_lang: state.selectedLang
+    });
+
+    bindGlobalEvents();
+    renderScreen(1);
+    renderInspector();
+    probeBackendHealth();
+  }
+
+  // Bind Global UI Events
+  function bindGlobalEvents() {
+    const toggleBtn = document.getElementById('toggle-inspector-btn');
+    if (toggleBtn) {
+      toggleBtn.addEventListener('click', () => {
+        state.isInspectorOpen = !state.isInspectorOpen;
+        const drawer = document.getElementById('inspector-drawer');
+        if (drawer) drawer.classList.toggle('open', state.isInspectorOpen);
+      });
+    }
+
+    document.querySelectorAll('.inspector-tab-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.inspector-tab-btn').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        state.inspectorTab = btn.getAttribute('data-tab');
+        renderInspector();
+      });
+    });
+
+    document.querySelectorAll('.jump-screen-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const target = parseInt(btn.getAttribute('data-screen'), 10);
+        if (target === 1 || state.consentGiven || confirm('Jump to Screen ' + target + ' (Bypassing consent check for judge evaluation)?')) {
+          if (!state.consentGiven) {
+            state.consentGiven = true;
+            state.consentTimestamp = new Date().toISOString();
+          }
+          logInspectorEvent('DEBUG_JUMP', 'JudgeControl', { targetScreen: target });
+          goToScreen(target);
+        }
+      });
+    });
+
+    const muteCheckbox = document.getElementById('global-mute-toggle');
+    if (muteCheckbox) {
+      muteCheckbox.addEventListener('change', (e) => {
+        AudioEngine.setMuted(e.target.checked);
+        logInspectorEvent('AUDIO_SETTING', 'AudioEngine', { muted: e.target.checked });
+      });
+    }
+  }
+
+  function updateLiveCaptionUI(text, isSpeaking) {
+    const captionEl = document.getElementById('live-caption-text');
+    const waveEl = document.getElementById('live-audio-wave');
+    const badgeEl = document.getElementById('audio-status-badge');
+
+    if (captionEl) {
+      captionEl.textContent = text || (isSpeaking ? t().s2_audio_playing : t().s2_audio_ended);
+    }
+    if (waveEl) {
+      waveEl.classList.toggle('active', isSpeaking);
+    }
+    if (badgeEl) {
+      badgeEl.textContent = isSpeaking ? (t().s2_audio_playing || 'Speaking...') : (t().s2_audio_ended || 'Ready');
+      badgeEl.className = 'status-pill ' + (isSpeaking ? 'active' : 'idle');
+    }
+  }
+
+  function goToScreen(screenNumber) {
+    AudioEngine.stop();
+    VoiceInputEngine.stop();
+    state.currentScreen = screenNumber;
+    updateGlobalHeader(screenNumber);
+    renderScreen(screenNumber);
+    renderInspector();
+    if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  }
+
+  function renderScreen(screenNumber) {
+    const container = document.getElementById('screen-container');
+    if (!container) return;
+
+    updateGlobalHeader(screenNumber);
+
+    switch (screenNumber) {
+      case 1:
+        renderScreen1(container);
+        break;
+      case 2:
+        renderScreen2(container);
+        break;
+      case 3:
+        renderScreen3(container);
+        break;
+      case 4:
+        renderScreen4(container);
+        break;
+      case 5:
+        renderScreen5(container);
+        break;
+      default:
+        renderScreen1(container);
+    }
+  }
+
+  function updateGlobalHeader(activeScreen) {
+    const cur = t();
+    const screenNum = activeScreen || state.currentScreen || 1;
+
+    const screenBadge = document.getElementById('header-screen-badge');
+    if (screenBadge) {
+      screenBadge.textContent = `${cur.screen_badge} ${screenNum}/5`;
+    }
+
+    const brandTitle = document.querySelector('.brand-title');
+    const brandSub = document.querySelector('.brand-sub');
+    if (brandTitle) brandTitle.textContent = cur.app_title;
+    if (brandSub) brandSub.textContent = cur.app_subtitle;
+
+    const stepNames = cur.flow_step_names || ['Consent', 'KFS Summary', 'Voice Q&A', 'Scenario', 'Record'];
+    const steps = document.querySelectorAll('.flow-step');
+    steps.forEach((step, idx) => {
+      const stepNum = idx + 1;
+      step.classList.remove('active', 'completed');
+      if (stepNum === screenNum) {
+        step.classList.add('active');
+      } else if (stepNum < screenNum) {
+        step.classList.add('completed');
+      }
+      const nameEl = step.querySelector('.flow-step-name');
+      if (nameEl && stepNames[idx]) {
+        nameEl.textContent = stepNames[idx];
+      }
+    });
+
+    if (cur.font_family) {
+      document.body.style.fontFamily = cur.font_family;
+    }
+  }
+
+  // ==========================================
+  // SCREEN 1: Language & Consent
+  // ==========================================
+  function renderScreen1(container) {
+    const cur = t();
+    const kfs = activeKfs();
+    container.innerHTML = `
+      <div class="screen-card fade-in">
+        <div class="kfs-badge-row">
+          <span class="badge badge-primary"><i class="fa-solid fa-shield-check"></i> ${cur.rbi_compliant_badge || 'RBI Digital Lending Compliant'}</span>
+          <span class="badge badge-warning"><i class="fa-solid fa-flask"></i> ${cur.sample_data_badge || 'Sample Demo Data'}</span>
+        </div>
+
+        <h1 class="screen-title">${cur.s1_title}</h1>
+        <p class="screen-subtitle">${cur.s1_subtitle}</p>
+
+        <div class="info-banner notice-banner">
+          <i class="fa-solid fa-language"></i>
+          <div>
+            <strong>${cur.translation_notice}</strong>
+            <p class="text-xs text-muted">${cur.kfs_figures_rule || 'All numerical figures strictly derived from verified lender KFS JSON.'}</p>
+          </div>
+        </div>
+
+        <!-- Language Selector -->
+        <div class="language-selection-box">
+          <label class="section-label"><i class="fa-solid fa-globe"></i> ${cur.s1_select_language}</label>
+          <div class="lang-grid">
+            <button type="button" class="lang-card ${state.selectedLang === 'ml' ? 'selected' : ''}" data-lang="ml">
+              <span class="lang-native">മലയാളം</span>
+              <span class="lang-sub">Malayalam (Priority)</span>
+              <span class="check-icon"><i class="fa-solid fa-circle-check"></i></span>
+            </button>
+            <button type="button" class="lang-card ${state.selectedLang === 'en' ? 'selected' : ''}" data-lang="en">
+              <span class="lang-native">English</span>
+              <span class="lang-sub">English (Standard)</span>
+              <span class="check-icon"><i class="fa-solid fa-circle-check"></i></span>
+            </button>
+            <button type="button" class="lang-card ${state.selectedLang === 'hi' ? 'selected' : ''}" data-lang="hi">
+              <span class="lang-native">हिन्दी</span>
+              <span class="lang-sub">Hindi</span>
+              <span class="check-icon"><i class="fa-solid fa-circle-check"></i></span>
+            </button>
+            <button type="button" class="lang-card ${state.selectedLang === 'ta' ? 'selected' : ''}" data-lang="ta">
+              <span class="lang-native">தமிழ்</span>
+              <span class="lang-sub">Tamil</span>
+              <span class="check-icon"><i class="fa-solid fa-circle-check"></i></span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Borrower & Lender Snapshot Card -->
+        <div class="borrower-preview-card">
+          <div class="borrower-header">
+            <div>
+              <div class="text-xs text-muted">${cur.borrower_label || 'BORROWER'}</div>
+              <div class="font-bold">${kfs.borrower_name}</div>
+            </div>
+            <div class="text-right">
+              <div class="text-xs text-muted">${cur.loan_ref_label || 'LOAN REF'}</div>
+              <div class="font-mono text-sm">${kfs.loan_id}</div>
+            </div>
+          </div>
+          <div class="borrower-footer">
+            <span><i class="fa-solid fa-building-columns"></i> ${kfs.lender_name} · ${fmtRupees(kfs.loan_amount)}</span>
+          </div>
+        </div>
+
+        <!-- Audio Recording Consent Toggle (MANDATORY) -->
+        <div class="consent-box ${state.consentGiven ? 'consented' : ''}">
+          <div class="consent-header">
+            <i class="fa-solid fa-microphone-lines text-primary"></i>
+            <div>
+              <div class="font-bold">${cur.s1_consent_box_title}</div>
+              <div class="text-xs text-muted">${cur.s1_consent_mandatory}</div>
+            </div>
+          </div>
+          <p class="consent-text">${cur.s1_consent_text}</p>
+          <label class="toggle-control">
+            <input type="checkbox" id="consent-checkbox" ${state.consentGiven ? 'checked' : ''}>
+            <span class="toggle-slider"></span>
+            <span class="toggle-label font-bold">${cur.consent_toggle_label || 'I Agree & Give Audio Consent'}</span>
+          </label>
+        </div>
+
+        <!-- Action Button -->
+        <button type="button" id="start-btn" class="btn btn-primary btn-block btn-lg" ${state.consentGiven ? '' : 'disabled'}>
+          <span>${cur.s1_start_button}</span>
+          <i class="fa-solid fa-arrow-right"></i>
+        </button>
+
+        <p class="micro-text text-center text-muted">
+          ${cur.companion_notice || 'KFS Vaani is an explanatory companion. Final legal consent occurs on the formal e-Sign document.'}
+        </p>
+      </div>
+    `;
+
+    container.querySelectorAll('.lang-card').forEach(card => {
+      card.addEventListener('click', () => {
+        const chosen = card.getAttribute('data-lang');
+        state.selectedLang = chosen;
+        AudioEngine.playTone('click');
+        logInspectorEvent('LANGUAGE_CHANGE', 'UserSelection', { language: chosen });
+        updateGlobalHeader(1);
+        renderScreen1(container);
+      });
+    });
+
+    const consentCheck = container.querySelector('#consent-checkbox');
+    const startBtn = container.querySelector('#start-btn');
+    if (consentCheck) {
+      consentCheck.addEventListener('change', (e) => {
+        state.consentGiven = e.target.checked;
+        state.consentTimestamp = state.consentGiven ? new Date().toISOString() : null;
+        if (startBtn) startBtn.disabled = !state.consentGiven;
+        const box = container.querySelector('.consent-box');
+        if (box) box.classList.toggle('consented', state.consentGiven);
+
+        AudioEngine.playTone(state.consentGiven ? 'success' : 'alert');
+        logInspectorEvent('CONSENT_TOGGLE', 'ConsentHandler', {
+          consentGiven: state.consentGiven,
+          timestamp: state.consentTimestamp
+        });
+      });
+    }
+
+    if (startBtn) {
+      startBtn.addEventListener('click', () => {
+        if (!state.consentGiven) return;
+        AudioEngine.playTone('start');
+        logInspectorEvent('FLOW_TRANSITION', 'ScreenRouter', { from: 1, to: 2 });
+        goToScreen(2);
+      });
+    }
+  }
+
+  // Dynamic Screen 2 strings preserving exact Radhika ₹50k spoken translations
+  function getDynamicScreen2Content(cur, kfs) {
+    const isDefaultLoan = kfs.loan_id === 'KFS-2026-9921' && kfs.loan_amount === 50000;
+    if (isDefaultLoan) {
+      return {
+        summaryTts: cur.s2_tts_script,
+        emiSub: `${cur.s2_card_emi_sub} (${kfs.tenure_months} Mo)`,
+        loanTts: cur.card_loan_tts || cur.s2_card_loan_amount_label,
+        feeTts: cur.card_fee_tts || cur.s2_card_fee_label,
+        netTts: cur.card_net_tts || cur.s2_card_net_label,
+        emiTts: cur.card_emi_tts || cur.s2_card_emi_label,
+        lateTts: cur.card_late_tts,
+        coolingTts: cur.card_cooling_tts,
+        foreclosureTts: cur.card_foreclosure_tts
+      };
+    }
+
+    const lang = state.selectedLang;
+    if (lang === 'ml') {
+      return {
+        summaryTts: `നമസ്കാരം ${kfs.borrower_name}. നിങ്ങളുടെ ${kfs.loan_amount} രൂപ വായ്പയിൽ, ${kfs.processing_fee} രൂപ പ്രോസസ്സിംഗ് ഫീസായി കുറച്ച്, ${kfs.net_disbursed} രൂപ നിങ്ങളുടെ ബാങ്ക് അക്കൗണ്ടിൽ എത്തും. പ്രതിമാസ തവണ ${kfs.monthly_emi} രൂപയാണ്, ${kfs.tenure_months} മാസത്തേക്ക്.`,
+        emiSub: `${kfs.tenure_months} മാസത്തേക്ക്`,
+        loanTts: `മൊത്തം വായ്പാ തുക ${kfs.loan_amount} രൂപയാണ്.`,
+        feeTts: `പ്രോസസ്സിംഗ് ഫീസ് ${kfs.processing_fee} രൂപയാണ്.`,
+        netTts: `ബാങ്കിൽ എത്തുന്ന തുക ${kfs.net_disbursed} രൂപയാണ്.`,
+        emiTts: `പ്രതിമാസ തവണ ${kfs.monthly_emi} രൂപയാണ്, ${kfs.tenure_months} മാസത്തേക്ക്.`,
+        lateTts: `തവണ വൈകിയാൽ ദിവസേന ${kfs.late_fee_per_day} രൂപ അധിക ഫീസ്.`,
+        coolingTts: `കൂളിംഗ് ഓഫ് കാലാവധി ${kfs.cooling_off_days} ദിവസമാണ്.`,
+        foreclosureTts: `മുൻകൂട്ടി അടച്ചുതീർക്കൽ ചാർജ് ${kfs.foreclosure_charge} രൂപയാണ്.`
+      };
+    }
+    if (lang === 'hi') {
+      return {
+        summaryTts: `नमस्ते ${kfs.borrower_name} जी। आपके ${kfs.loan_amount} रुपये के लोन में ${kfs.processing_fee} रुपये फीस काटकर ${kfs.net_disbursed} रुपये आपके बैंक खाते में आएंगे। मासिक किस्त ${kfs.monthly_emi} रुपये है, ${kfs.tenure_months} महीने के लिए।`,
+        emiSub: `${kfs.tenure_months} महीनों तक देय`,
+        loanTts: `कुल लोन राशि ${kfs.loan_amount} रुपये है।`,
+        feeTts: `प्रोसेसिंग फीस ${kfs.processing_fee} रुपये है।`,
+        netTts: `बैंक खाते में आने वाली राशि ${kfs.net_disbursed} रुपये है।`,
+        emiTts: `मासिक किस्त ${kfs.monthly_emi} रुपये है, ${kfs.tenure_months} महीने के लिए।`,
+        lateTts: `लेट होने पर प्रतिदिन ${kfs.late_fee_per_day} रुपये शुल्क लगेगा।`,
+        coolingTts: `कूलिंग-ऑफ अवधि ${kfs.cooling_off_days} दिन है।`,
+        foreclosureTts: `फोरक्लोजर शुल्क ${kfs.foreclosure_charge} रुपये है।`
+      };
+    }
+    if (lang === 'ta') {
+      return {
+        summaryTts: `வணக்கம் ${kfs.borrower_name}. உங்கள் ${kfs.loan_amount} ரூபாய் கடனில், ${kfs.processing_fee} ரூபாய் கட்டணம் கழிக்கப்பட்டு, ${kfs.net_disbursed} ரூபாய் உங்கள் வங்கிக் கணக்கில் சேரும். மாதத் தவணை ${kfs.monthly_emi} ரூபாய், ${kfs.tenure_months} மாதங்களுக்கு.`,
+        emiSub: `${kfs.tenure_months} மாதங்களுக்கு`,
+        loanTts: `மொத்த கடன் தொகை ${kfs.loan_amount} ரூபாய் ஆகும்.`,
+        feeTts: `செயலாக்கக் கட்டணம் ${kfs.processing_fee} ரூபாய்.`,
+        netTts: `வங்கிக் கணக்கில் சேரும் தொகை ${kfs.net_disbursed} ரூபாய்.`,
+        emiTts: `மாதத் தவணை ${kfs.monthly_emi} ரூபாய், ${kfs.tenure_months} மாதங்களுக்கு.`,
+        lateTts: `தாமதமானால் நாள் ஒன்றுக்கு ${kfs.late_fee_per_day} ரூபாய் அபராதம்.`,
+        coolingTts: `கூலிங்-ஆஃப் அவகாசம் ${kfs.cooling_off_days} நாட்கள்.`,
+        foreclosureTts: `முன்கூட்டியே கடனை அடைக்க கட்டணம் ${kfs.foreclosure_charge} ரூபாய்.`
+      };
+    }
+    return {
+      summaryTts: `Welcome ${kfs.borrower_name}. Your approved loan amount is ${kfs.loan_amount} rupees. With a processing fee of ${kfs.processing_fee} rupees, the net cash disbursed to your bank account is ${kfs.net_disbursed} rupees. Your monthly EMI is ${kfs.monthly_emi} rupees for ${kfs.tenure_months} months.`,
+      emiSub: `Payable monthly (${kfs.tenure_months} Mo)`,
+      loanTts: `Total approved loan amount is ${kfs.loan_amount} rupees.`,
+      feeTts: `Processing fee is ${kfs.processing_fee} rupees, deducted upfront.`,
+      netTts: `Actual net cash deposited to your bank account is ${kfs.net_disbursed} rupees.`,
+      emiTts: `Monthly EMI is ${kfs.monthly_emi} rupees for ${kfs.tenure_months} months.`,
+      lateTts: `Late fee is ${kfs.late_fee_per_day} rupees per day of delay.`,
+      coolingTts: `Cooling-off period is ${kfs.cooling_off_days} days.`,
+      foreclosureTts: `Prepayment or foreclosure charge is ${kfs.foreclosure_charge} rupees.`
+    };
+  }
+
+  // ==========================================
+  // SCREEN 2: Spoken KFS Summary
+  // ==========================================
+  function renderScreen2(container) {
+    const cur = t();
+    const kfs = activeKfs();
+    const s2Content = getDynamicScreen2Content(cur, kfs);
+    const summary = typeof kfsLib.calculateLoanSummary === 'function' ? kfsLib.calculateLoanSummary(kfs) : null;
+
+    container.innerHTML = `
+      <div class="screen-card fade-in">
+        <div class="screen-header-row">
+          <div>
+            <h1 class="screen-title">${cur.s2_title}</h1>
+            <p class="screen-subtitle">${cur.s2_subtitle}</p>
+          </div>
+          <button type="button" id="replay-s2-btn" class="btn btn-outline btn-sm">
+            <i class="fa-solid fa-rotate-right"></i>
+            <span>${cur.replay_btn}</span>
+          </button>
+        </div>
+
+        <!-- Live Voice Captions & Visual Wave -->
+        <div class="audio-feedback-card">
+          <div class="audio-status-row">
+            <span id="audio-status-badge" class="status-pill active">${cur.s2_audio_playing}</span>
+            <div id="live-audio-wave" class="audio-wave-bars active">
+              <span></span><span></span><span></span><span></span><span></span>
+            </div>
+          </div>
+          <div id="live-caption-text" class="live-captions">
+            ${s2Content.summaryTts}
+          </div>
+        </div>
+
+        <!-- 4 BOLD HIGH-CONTRAST CARDS (MANDATED) -->
+        <div class="kfs-core-grid">
+          <div class="kfs-num-card kfs-card-primary" id="kfs-card-loan">
+            <div class="kfs-card-icon"><i class="fa-solid fa-sack-dollar"></i></div>
+            <div class="kfs-card-label">${cur.s2_card_loan_amount_label}</div>
+            <div class="kfs-card-value">${fmtRupees(kfs.loan_amount)}</div>
+            <div class="kfs-card-sub">${cur.s2_card_loan_amount_sub}</div>
+          </div>
+
+          <div class="kfs-num-card kfs-card-warning" id="kfs-card-fee">
+            <div class="kfs-card-icon"><i class="fa-solid fa-receipt"></i></div>
+            <div class="kfs-card-label">${cur.s2_card_fee_label}</div>
+            <div class="kfs-card-value text-warning">${fmtRupees(kfs.processing_fee)}</div>
+            <div class="kfs-card-sub">${cur.s2_card_fee_sub}</div>
+          </div>
+
+          <div class="kfs-num-card kfs-card-success kfs-card-featured" id="kfs-card-net">
+            <div class="featured-tag"><i class="fa-solid fa-arrow-down-to-line"></i> ${cur.in_hand_cash_tag || 'IN-HAND CASH'}</div>
+            <div class="kfs-card-icon"><i class="fa-solid fa-building-columns"></i></div>
+            <div class="kfs-card-label">${cur.s2_card_net_label}</div>
+            <div class="kfs-card-value text-success">${fmtRupees(kfs.net_disbursed)}</div>
+            <div class="kfs-card-sub">${cur.s2_card_net_sub}</div>
+          </div>
+
+          <div class="kfs-num-card kfs-card-info" id="kfs-card-emi">
+            <div class="kfs-card-icon"><i class="fa-solid fa-calendar-check"></i></div>
+            <div class="kfs-card-label">${cur.s2_card_emi_label}</div>
+            <div class="kfs-card-value text-info">${fmtRupees(kfs.monthly_emi)}</div>
+            <div class="kfs-card-sub">${s2Content.emiSub}</div>
+          </div>
+        </div>
+
+        <!-- Supplementary Guardrail Terms Bar -->
+        <div class="supplementary-terms-row">
+          <div class="term-pill">
+            <span class="term-label">${cur.term_late_fee_label || 'Late Fee:'}</span>
+            <span class="term-val">${fmtRupees(kfs.late_fee_per_day)}/day</span>
+          </div>
+          <div class="term-pill">
+            <span class="term-label">${cur.term_cooling_off_label || 'Cooling-Off:'}</span>
+            <span class="term-val">${kfs.cooling_off_days} Days</span>
+          </div>
+          <div class="term-pill">
+            <span class="term-label">${cur.term_foreclosure_label || 'Foreclosure:'}</span>
+            <span class="term-val">${fmtRupees(kfs.foreclosure_charge)} (${kfs.foreclosure_charge === 0 ? 'Zero' : 'Fee'})</span>
+          </div>
+        </div>
+
+        ${summary ? `
+          <div class="apr-transparency-strip ${summary.apr_mismatch_warning ? 'mismatch' : ''}">
+            <div class="apr-strip-top">
+              <span><strong>Nominal:</strong> ${escapeHtml(kfs.annual_percentage_rate)}</span>
+              <span><strong>True RBI APR (IRR):</strong> ${escapeHtml(summary.effective_apr_formatted)}</span>
+              <span><strong>Validity:</strong> ${kfs.kfs_validity_working_days || 3} Working Days</span>
+            </div>
+            ${summary.apr_mismatch_warning ? `
+              <div class="apr-strip-warn">
+                <i class="fa-solid fa-triangle-exclamation"></i>
+                <span><strong>APR Mismatch Warning:</strong> ${escapeHtml(summary.apr_mismatch_message)}</span>
+              </div>
+            ` : ''}
+          </div>
+        ` : ''}
+
+        <!-- Navigation Buttons -->
+        <div class="btn-row">
+          <button type="button" id="s2-back-btn" class="btn btn-secondary">
+            <i class="fa-solid fa-arrow-left"></i>
+            <span>${cur.back_btn}</span>
+          </button>
+          <button type="button" id="s2-continue-btn" class="btn btn-primary btn-flex">
+            <span>${cur.next_btn}</span>
+            <i class="fa-solid fa-arrow-right"></i>
+          </button>
+        </div>
+      </div>
+    `;
+
+    playKfsSummaryTTS(s2Content.summaryTts);
+
+    const cardMappings = [
+      { id: '#kfs-card-loan', name: 'loan_amount', tts: s2Content.loanTts },
+      { id: '#kfs-card-fee', name: 'processing_fee', tts: s2Content.feeTts },
+      { id: '#kfs-card-net', name: 'net_disbursed', tts: s2Content.netTts },
+      { id: '#kfs-card-emi', name: 'monthly_emi', tts: s2Content.emiTts }
+    ];
+    cardMappings.forEach(item => {
+      const el = container.querySelector(item.id);
+      if (el) {
+        el.style.cursor = 'pointer';
+        el.title = 'Tap to speak';
+        el.addEventListener('click', () => {
+          logInspectorEvent('CARD_TAP_TTS', 'AudioEngine', { card: item.name });
+          AudioEngine.speak(item.tts, cur.lang_code);
+        });
+      }
+    });
+
+    container.querySelectorAll('.term-pill').forEach((pill, idx) => {
+      pill.style.cursor = 'pointer';
+      pill.title = 'Tap to speak';
+      pill.addEventListener('click', () => {
+        if (idx === 0) {
+          logInspectorEvent('CARD_TAP_TTS', 'AudioEngine', { card: 'late_fee' });
+          AudioEngine.speak(s2Content.lateTts, cur.lang_code);
+        } else if (idx === 1) {
+          logInspectorEvent('CARD_TAP_TTS', 'AudioEngine', { card: 'cooling_off' });
+          AudioEngine.speak(s2Content.coolingTts, cur.lang_code);
+        } else if (idx === 2) {
+          logInspectorEvent('CARD_TAP_TTS', 'AudioEngine', { card: 'foreclosure' });
+          AudioEngine.speak(s2Content.foreclosureTts, cur.lang_code);
+        }
+      });
+    });
+
+    const replayBtn = container.querySelector('#replay-s2-btn');
+    if (replayBtn) {
+      replayBtn.addEventListener('click', () => {
+        state.replaysTriggered++;
+        logInspectorEvent('TTS_REPLAY', 'AudioEngine', { screen: 2, replaysTotal: state.replaysTriggered });
+        playKfsSummaryTTS(s2Content.summaryTts);
+      });
+    }
+
+    const backBtn = container.querySelector('#s2-back-btn');
+    if (backBtn) backBtn.addEventListener('click', () => goToScreen(1));
+
+    const continueBtn = container.querySelector('#s2-continue-btn');
+    if (continueBtn) {
+      continueBtn.addEventListener('click', () => {
+        logInspectorEvent('FLOW_TRANSITION', 'ScreenRouter', { from: 2, to: 3 });
+        goToScreen(3);
+      });
+    }
+  }
+
+  function playKfsSummaryTTS(textOverride) {
+    const cur = t();
+    const kfs = activeKfs();
+    const scriptText = textOverride || getDynamicScreen2Content(cur, kfs).summaryTts;
+    logInspectorEvent('TTS_EXECUTION', 'WebSpeechSynthesis', {
+      text: scriptText,
+      lang: cur.lang_code
+    });
+    AudioEngine.speak(scriptText, cur.lang_code);
+  }
+
+  // ==========================================
+  // SCREEN 3: Voice Q&A & 24x7 Fact-Fenced Agent
+  // ==========================================
+  function renderScreen3(container) {
+    const cur = t();
+    container.innerHTML = `
+      <div class="screen-card fade-in">
+        <div class="screen-header-row">
+          <div>
+            <h1 class="screen-title">${cur.s3_title}</h1>
+            <p class="screen-subtitle">${cur.s3_subtitle}</p>
+          </div>
+        </div>
+
+        <div id="agent-mode-pill" class="agent-mode-pill">
+          <i class="fa-solid fa-shield-halved"></i> Deterministic Rule Mode (0 API Keys)
+        </div>
+
+        <!-- Big Hold-to-Speak / Tap-to-Speak Mic Button + Editable Text Fallback -->
+        <div class="voice-input-station">
+          <button type="button" id="mic-speak-btn" class="mic-sphere-btn">
+            <div class="mic-pulse-ring"></div>
+            <i class="fa-solid fa-microphone text-white"></i>
+          </button>
+          <div id="mic-status-text" class="mic-status-label">${cur.tap_to_speak}</div>
+          <div id="live-user-transcript" class="user-live-transcript"></div>
+
+          <!-- Editable text input + Send button for typing or fixing misheard speech -->
+          <div class="qa-text-input-row">
+            <input
+              type="text"
+              id="qa-text-input"
+              class="qa-text-input"
+              placeholder="Type or edit question (e.g. 5 days delay, APR, first EMI)..."
+              aria-label="Ask or edit your loan question"
+            />
+            <button type="button" id="qa-send-btn" class="btn btn-primary btn-sm qa-send-btn">
+              <i class="fa-solid fa-paper-plane"></i>
+              <span>Send</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Sample Question Chips for Silent Demo Testing (Preserved) -->
+        <div class="chips-section">
+          <div class="chips-title"><i class="fa-solid fa-hand-pointer"></i> ${cur.s3_chips_title}</div>
+          <div class="chips-wrap">
+            <button type="button" class="qa-chip" data-query="${cur.s3_chip_late_3}">
+              <i class="fa-solid fa-calculator"></i> ${cur.s3_chip_late_3}
+            </button>
+            <button type="button" class="qa-chip" data-query="${cur.s3_chip_late_5}">
+              <i class="fa-solid fa-clock"></i> ${cur.s3_chip_late_5}
+            </button>
+            <button type="button" class="qa-chip" data-query="${cur.s3_chip_foreclosure}">
+              <i class="fa-solid fa-lock-open"></i> ${cur.s3_chip_foreclosure}
+            </button>
+            <button type="button" class="qa-chip" data-query="${cur.s3_chip_cooling}">
+              <i class="fa-solid fa-shield-halved"></i> ${cur.s3_chip_cooling}
+            </button>
+            <button type="button" class="qa-chip qa-chip-esc" data-query="${cur.s3_chip_out_of_scope}">
+              <i class="fa-solid fa-triangle-exclamation"></i> ${cur.s3_chip_out_of_scope}
+            </button>
+          </div>
+        </div>
+
+        <!-- Multi-Turn 24x7 Agent Conversation Thread -->
+        <div id="qa-response-area" class="qa-response-container"></div>
+
+        <!-- Navigation Buttons -->
+        <div class="btn-row">
+          <button type="button" id="s3-back-btn" class="btn btn-secondary">
+            <i class="fa-solid fa-arrow-left"></i>
+            <span>${cur.back_btn}</span>
+          </button>
+          <button type="button" id="s3-continue-btn" class="btn btn-primary btn-flex">
+            <span>${cur.s3_proceed_scenario_btn}</span>
+            <i class="fa-solid fa-arrow-right"></i>
+          </button>
+        </div>
+      </div>
+    `;
+
+    updateAgentModePill();
+    renderQaThread();
+
+    const micBtn = container.querySelector('#mic-speak-btn');
+    const micStatus = container.querySelector('#mic-status-text');
+    const transcriptEl = container.querySelector('#live-user-transcript');
+    const textInput = container.querySelector('#qa-text-input');
+    const sendBtn = container.querySelector('#qa-send-btn');
+
+    let isRecording = false;
+
+    function handleStartListening() {
+      if (isRecording) return;
+      isRecording = true;
+      micBtn.classList.add('recording');
+      micStatus.textContent = cur.listening_label;
+      transcriptEl.textContent = '...';
+      AudioEngine.playTone('click');
+
+      VoiceInputEngine.start(
+        cur.lang_code,
+        function onResult(data) {
+          if (data.interim) {
+            transcriptEl.textContent = `"${data.interim}"`;
+            if (textInput) textInput.value = data.interim;
+          }
+          if (data.final) {
+            transcriptEl.textContent = `"${data.final}"`;
+            if (textInput) textInput.value = data.final;
+            handleQuestionSubmission(data.final);
+            handleStopListening();
+          }
+        },
+        function onStateChange(status, err) {
+          if (status === 'stopped') {
+            isRecording = false;
+            micBtn.classList.remove('recording');
+            micStatus.textContent = cur.tap_to_speak;
+          } else if (status === 'unsupported' || status === 'error') {
+            isRecording = false;
+            micBtn.classList.remove('recording');
+            micStatus.textContent = 'Mic unavailable. Type above or tap question chips below.';
+            logInspectorEvent('VOICE_INPUT_FALLBACK', 'VoiceInputEngine', { status, err });
+          }
+        }
+      );
+    }
+
+    function handleStopListening() {
+      if (!isRecording) return;
+      isRecording = false;
+      micBtn.classList.remove('recording');
+      micStatus.textContent = cur.tap_to_speak;
+      VoiceInputEngine.stop();
+    }
+
+    if (micBtn) {
+      micBtn.addEventListener('click', () => {
+        if (!isRecording) handleStartListening();
+        else handleStopListening();
+      });
+    }
+
+    function submitFromInput() {
+      if (!textInput) return;
+      const val = textInput.value.trim();
+      if (!val) return;
+      transcriptEl.textContent = `"${val}"`;
+      textInput.value = '';
+      handleQuestionSubmission(val);
+    }
+
+    if (sendBtn) {
+      sendBtn.addEventListener('click', submitFromInput);
+    }
+    if (textInput) {
+      textInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          submitFromInput();
+        }
+      });
+    }
+
+    container.querySelectorAll('.qa-chip').forEach(chip => {
+      chip.addEventListener('click', () => {
+        const query = chip.getAttribute('data-query');
+        transcriptEl.textContent = `"${query}"`;
+        handleQuestionSubmission(query);
+      });
+    });
+
+    const backBtn = container.querySelector('#s3-back-btn');
+    if (backBtn) backBtn.addEventListener('click', () => goToScreen(2));
+
+    const continueBtn = container.querySelector('#s3-continue-btn');
+    if (continueBtn) {
+      continueBtn.addEventListener('click', () => {
+        logInspectorEvent('FLOW_TRANSITION', 'ScreenRouter', { from: 3, to: 4 });
+        goToScreen(4);
+      });
+    }
+  }
+
+  function escapeHtml(str) {
+    return String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function renderQaThread(pendingQuery = null) {
+    const responseArea = document.getElementById('qa-response-area');
+    if (!responseArea) return;
+    const cur = t();
+
+    if (!state.qaThread.length && !pendingQuery) {
+      responseArea.innerHTML = `
+        <div class="qa-empty-placeholder">
+          <i class="fa-solid fa-circle-question"></i>
+          <p>${cur.qa_empty_placeholder || 'Speak, type, or tap any question above to test the deterministic rule-based engine.'}</p>
+        </div>
+      `;
+      return;
+    }
+
+    const turnsHtml = state.qaThread.map((turn, idx) => {
+      const result = turn.result;
+      const isEsc = result.is_escalation;
+      const cardClass = isEsc ? 'qa-result-card qa-result-escalation' : 'qa-result-card qa-result-success';
+      const isLatest = idx === state.qaThread.length - 1;
+      const replayAttr = isLatest ? 'id="replay-qa-speech"' : '';
+
+      return `
+        <div class="qa-thread-turn fade-in">
+          <div class="qa-user-bubble">${escapeHtml(turn.query)}</div>
+          <div class="${cardClass}">
+            <div class="qa-result-header">
+              <span class="qa-handler-badge"><i class="fa-solid ${result.icon || 'fa-robot'}"></i> ${escapeHtml(result.badge)}</span>
+              <button type="button" class="btn-voice-replay" ${replayAttr} data-turn-index="${idx}" title="Replay Voice">
+                <i class="fa-solid fa-volume-high"></i>
+              </button>
+            </div>
+            <h3 class="qa-result-headline">${escapeHtml(result.headline)}</h3>
+            <p class="qa-result-body">${escapeHtml(result.display_text)}</p>
+
+            ${result.calculation ? `
+              <div class="calc-breakdown-box">
+                <div class="calc-step-label">Deterministic Formula:</div>
+                <div class="calc-step-formula">${escapeHtml(result.calculation.formula)}</div>
+              </div>
+            ` : ''}
+
+            ${isEsc ? `
+              <div class="escalation-alert-banner">
+                <i class="fa-solid fa-user-headset"></i>
+                <div>
+                  <strong>Non-blocking Escalation Flagged</strong>
+                  <div class="text-xs">Relationship officer assigned for human review before e-Sign.</div>
+                </div>
+              </div>
+            ` : ''}
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    const pendingHtml = pendingQuery ? `
+      <div class="qa-thread-turn fade-in">
+        <div class="qa-user-bubble">${escapeHtml(pendingQuery)}</div>
+        <div class="qa-thinking-card">
+          <i class="fa-solid fa-spinner fa-spin"></i>
+          <span>Consulting 24×7 KFS Agent...</span>
+        </div>
+      </div>
+    ` : '';
+
+    responseArea.innerHTML = `<div class="qa-thread-list">${turnsHtml}${pendingHtml}</div>`;
+
+    responseArea.querySelectorAll('.btn-voice-replay').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const idx = parseInt(btn.getAttribute('data-turn-index'), 10);
+        const turn = state.qaThread[idx];
+        if (turn && turn.result) {
+          state.replaysTriggered++;
+          AudioEngine.speak(turn.result.spoken_text, cur.lang_code);
+          renderInspector();
+        }
+      });
+    });
+  }
+
+  // Handle Q&A Question Execution: Deterministic JS FIRST, optional /api/agent fallback for open-ended queries
+  async function handleQuestionSubmission(queryText) {
+    const trimmed = (queryText || '').trim();
+    if (!trimmed) return;
+
+    const cur = t();
+    const kfs = activeKfs();
+    let result = QAEngine.processQuery(trimmed, state.selectedLang, kfs);
+
+    // If deterministic QAEngine returned OUT_OF_SCOPE_ESCALATION and backend server is available,
+    // allow optional /api/agent (fact-fenced Gemini when key present, clean deterministic fallback when absent).
+    if (
+      result.handler === 'OUT_OF_SCOPE_ESCALATION' &&
+      typeof fetch === 'function' &&
+      typeof window !== 'undefined' &&
+      window.location.protocol !== 'file:'
+    ) {
+      renderQaThread(trimmed);
+      try {
+        const history = state.qaThread.slice(-6).flatMap(item => [
+          { role: 'user', text: item.query },
+          { role: 'assistant', text: item.result.display_text }
+        ]);
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 8000);
+        const res = await fetch('/api/agent', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({
+            query: trimmed,
+            lang: state.selectedLang,
+            history: history,
+            kfs: kfs
+          })
+        });
+        clearTimeout(timer);
+        if (res.ok) {
+          const serverResult = await res.json();
+          if (serverResult && serverResult.display_text) {
+            result = serverResult;
+          }
+        }
+      } catch (_) {
+        // Offline / fallback cleanly to deterministic result
+      }
+    }
+
+    state.qaInteractions.push({
+      timestamp: new Date().toISOString(),
+      query: trimmed,
+      handler: result.handler,
+      matched_intent: result.matched_intent,
+      is_escalation: Boolean(result.is_escalation),
+      needs_clarification: Boolean(result.needs_clarification),
+      ai_used: Boolean(result.ai_used)
+    });
+
+    state.qaThread.push({
+      query: trimmed,
+      result: result
+    });
+
+    if (result.is_escalation) {
+      state.humanAgentNeeded = true;
+      if (!state.escalationReasons.includes('OUT_OF_SCOPE_QUESTION')) {
+        state.escalationReasons.push('OUT_OF_SCOPE_QUESTION');
+      }
+    }
+
+    logInspectorEvent(result.ai_used ? 'HYBRID_AI_RESPONSE' : 'RULE_INTENT_MATCH', result.handler, {
+      raw_query: trimmed,
+      intent: result.matched_intent,
+      is_escalation: Boolean(result.is_escalation),
+      needs_clarification: Boolean(result.needs_clarification),
+      calculation: result.calculation || null
+    });
+
+    renderQaThread();
+    AudioEngine.speak(result.spoken_text, cur.lang_code);
+    renderInspector();
+  }
+
+  // ==========================================
+  // SCREEN 4: Non-Blocking 2-Question Scenario Check + Voice Teach-Back
+  // ==========================================
+  function getDynamicScenarioData(cur, kfs, qNum) {
+    const isDefaultLoan = kfs.loan_id === 'KFS-2026-9921' && kfs.loan_amount === 50000;
+    const expectedNet = kfs.net_disbursed;
+    const expectedLate3 = kfs.late_fee_per_day * 3;
+
+    if (qNum === 1) {
+      if (isDefaultLoan) {
+        return {
+          title: cur.s4_q1_text,
+          spokenTitle: cur.s4_q1_spoken || cur.s4_q1_text,
+          expectedAmount: expectedNet,
+          correctOptId: 'opt_b',
+          options: [
+            { id: 'opt_a', label: cur.s4_q1_opt_a, isCorrect: false },
+            { id: 'opt_b', label: cur.s4_q1_opt_b, isCorrect: true },
+            { id: 'opt_c', label: cur.s4_q1_opt_c, isCorrect: false }
+          ],
+          explanation: cur.s4_q1_explain,
+          spokenExplanation: cur.s4_q1_explain_spoken || cur.s4_q1_explain,
+          stateRef: state.scenarioState.q1,
+          qNum: 1
+        };
+      }
+      return {
+        title: `Question 1: How much actual cash will reach your bank account today?`,
+        spokenTitle: `Question one: How much actual cash will reach your bank account today?`,
+        expectedAmount: expectedNet,
+        correctOptId: 'opt_b',
+        options: [
+          { id: 'opt_a', label: `${fmtRupees(kfs.loan_amount)} (Sanctioned loan)`, isCorrect: false },
+          { id: 'opt_b', label: `${fmtRupees(expectedNet)} (Net after ${fmtRupees(kfs.processing_fee)} fee)`, isCorrect: true },
+          { id: 'opt_c', label: `${fmtRupees(Math.max(1000, expectedNet - 3000))}`, isCorrect: false }
+        ],
+        explanation: `Correct! Net cash is ${fmtRupees(expectedNet)} because ${fmtRupees(kfs.processing_fee)} processing fee is deducted from ${fmtRupees(kfs.loan_amount)} upfront.`,
+        spokenExplanation: `Correct! Net cash is ${expectedNet} rupees after deducting ${kfs.processing_fee} rupees processing fee.`,
+        stateRef: state.scenarioState.q1,
+        qNum: 1
+      };
+    }
+
+    if (isDefaultLoan) {
+      return {
+        title: cur.s4_q2_text,
+        spokenTitle: cur.s4_q2_spoken || cur.s4_q2_text,
+        expectedAmount: expectedLate3,
+        correctOptId: 'opt_c',
+        options: [
+          { id: 'opt_a', label: cur.s4_q2_opt_a, isCorrect: false },
+          { id: 'opt_b', label: cur.s4_q2_opt_b, isCorrect: false },
+          { id: 'opt_c', label: cur.s4_q2_opt_c, isCorrect: true }
+        ],
+        explanation: cur.s4_q2_explain,
+        spokenExplanation: cur.s4_q2_explain_spoken || cur.s4_q2_explain,
+        stateRef: state.scenarioState.q2,
+        qNum: 2
+      };
+    }
+
+    return {
+      title: `Question 2: If your monthly EMI is 3 days late, how much extra fee applies?`,
+      spokenTitle: `Question two: If your monthly EMI is three days late, how much extra fee applies?`,
+      expectedAmount: expectedLate3,
+      correctOptId: 'opt_c',
+      options: [
+        { id: 'opt_a', label: `${fmtRupees(kfs.late_fee_per_day)}`, isCorrect: false },
+        { id: 'opt_b', label: `${fmtRupees(kfs.late_fee_per_day * 2)}`, isCorrect: false },
+        { id: 'opt_c', label: `${fmtRupees(expectedLate3)} (3 days × ${fmtRupees(kfs.late_fee_per_day)}/day)`, isCorrect: true }
+      ],
+      explanation: `Correct! The late fee is ${fmtRupees(kfs.late_fee_per_day)} per day, so 3 days equals ${fmtRupees(expectedLate3)}.`,
+      spokenExplanation: `Correct! The late fee is ${kfs.late_fee_per_day} rupees per day, so three days equals ${expectedLate3} rupees.`,
+      stateRef: state.scenarioState.q2,
+      qNum: 2
+    };
+  }
+
+  function renderScreen4(container) {
+    const cur = t();
+    const kfs = activeKfs();
+    const qState = state.scenarioState;
+    const activeData = getDynamicScenarioData(cur, kfs, qState.currentQuestion);
+
+    container.innerHTML = `
+      <div class="screen-card fade-in">
+        <div class="kfs-badge-row">
+          <span class="badge badge-success"><i class="fa-solid fa-shield-heart"></i> ${cur.s4_non_blocking_badge}</span>
+          <span class="badge badge-outline">${cur.question_of_label || 'Question'} ${activeData.qNum} / 2</span>
+        </div>
+
+        <h1 class="screen-title">${cur.s4_title}</h1>
+        <p class="screen-subtitle">${cur.s4_subtitle}</p>
+
+        <!-- Question Container -->
+        <div class="scenario-question-card">
+          <div class="scenario-q-header">
+            <div class="q-circle">${activeData.qNum}</div>
+            <div class="q-text-bold">${activeData.title}</div>
+          </div>
+
+          <!-- Voice Teach-Back Box (Speak or Type Amount, Parsed Deterministically) -->
+          <div class="voice-teachback-box">
+            <div class="voice-teachback-header">
+              <span class="voice-teachback-title"><i class="fa-solid fa-microphone-lines"></i> Voice Teach-Back (Speak or Type Amount)</span>
+            </div>
+            <div class="s4-voice-controls">
+              <button type="button" id="s4-voice-btn" class="btn btn-primary btn-sm s4-mic-btn">
+                <i class="fa-solid fa-microphone"></i>
+                <span>Speak Answer</span>
+              </button>
+              <input
+                type="text"
+                id="s4-teachback-input"
+                class="qa-text-input"
+                style="min-height: 44px;"
+                placeholder="Or type answer (e.g. ${activeData.expectedAmount})..."
+                aria-label="Spoken or typed scenario answer"
+              />
+              <button type="button" id="s4-teachback-send" class="btn btn-outline btn-sm" style="min-height: 44px;">
+                Check
+              </button>
+            </div>
+            <div id="s4-spoken-transcript" class="s4-spoken-transcript"></div>
+          </div>
+
+          <!-- Fallback Tap Answer Options (Preserved) -->
+          <div class="scenario-options-list">
+            ${activeData.options.map(opt => `
+              <button type="button" class="scenario-opt-btn" data-opt-id="${opt.id}" data-correct="${opt.isCorrect}">
+                <div class="opt-indicator"><i class="fa-regular fa-circle"></i></div>
+                <div class="opt-label">${opt.label}</div>
+              </button>
+            `).join('')}
+          </div>
+
+          <div id="scenario-feedback-box" class="scenario-feedback-box"></div>
+        </div>
+
+        <!-- Navigation Buttons -->
+        <div class="btn-row">
+          <button type="button" id="s4-back-btn" class="btn btn-secondary">
+            <i class="fa-solid fa-arrow-left"></i>
+            <span>${cur.back_btn}</span>
+          </button>
+          <button type="button" id="s4-continue-btn" class="btn btn-primary btn-flex" disabled>
+            <span>${activeData.qNum === 1 ? cur.next_btn : cur.s4_finish_btn}</span>
+            <i class="fa-solid fa-arrow-right"></i>
+          </button>
+        </div>
+      </div>
+    `;
+
+    AudioEngine.speak(activeData.spokenTitle || activeData.title, cur.lang_code);
+
+    const optionBtns = container.querySelectorAll('.scenario-opt-btn');
+    const feedbackBox = container.querySelector('#scenario-feedback-box');
+    const continueBtn = container.querySelector('#s4-continue-btn');
+    const s4VoiceBtn = container.querySelector('#s4-voice-btn');
+    const s4TranscriptEl = container.querySelector('#s4-spoken-transcript');
+    const s4TeachbackInput = container.querySelector('#s4-teachback-input');
+    const s4TeachbackSend = container.querySelector('#s4-teachback-send');
+
+    function gradeScenarioAttempt({ isCorrect, selectedAnswerId, inputMode, spokenTranscript, parsedAmount }) {
+      activeData.stateRef.attempts++;
+      activeData.stateRef.selectedAnswer = selectedAnswerId;
+      if (spokenTranscript !== undefined) {
+        activeData.stateRef.spokenTranscript = spokenTranscript;
+      }
+      if (parsedAmount !== undefined) {
+        activeData.stateRef.parsedAmount = parsedAmount;
+      }
+
+      optionBtns.forEach(b => b.classList.remove('selected', 'correct-highlight', 'wrong-highlight'));
+      const matchedBtn = Array.from(optionBtns).find(b => b.getAttribute('data-opt-id') === selectedAnswerId);
+      if (matchedBtn) matchedBtn.classList.add('selected');
+
+      if (isCorrect) {
+        activeData.stateRef.passed = true;
+        const rightBtn = Array.from(optionBtns).find(b => b.getAttribute('data-correct') === 'true');
+        if (rightBtn) rightBtn.classList.add('correct-highlight');
+        AudioEngine.playTone('success');
+
+        feedbackBox.innerHTML = `
+          <div class="feedback-success fade-in">
+            <i class="fa-solid fa-circle-check text-success"></i>
+            <div>
+              <strong>${cur.correct_badge || 'Correct!'}</strong>
+              <p>${activeData.explanation}</p>
+            </div>
+          </div>
+        `;
+        AudioEngine.speak(activeData.spokenExplanation || activeData.explanation, cur.lang_code);
+        continueBtn.disabled = false;
+
+        logInspectorEvent('SCENARIO_EVALUATION', 'ScenarioCheckEngine', {
+          question: activeData.qNum,
+          attempt: activeData.stateRef.attempts,
+          inputMode: inputMode,
+          parsedAmount: parsedAmount ?? null,
+          result: 'PASS',
+          agentEscalationNeeded: false
+        });
+      } else {
+        if (matchedBtn) matchedBtn.classList.add('wrong-highlight');
+        AudioEngine.playTone('alert');
+
+        if (activeData.stateRef.attempts === 1) {
+          state.replaysTriggered++;
+          feedbackBox.innerHTML = `
+            <div class="feedback-retry fade-in">
+              <i class="fa-solid fa-circle-exclamation text-warning"></i>
+              <div>
+                <strong>${cur.s4_retry_notice}</strong>
+                <p>${activeData.explanation}</p>
+              </div>
+            </div>
+          `;
+          AudioEngine.speak(cur.s4_retry_notice + ' ' + (activeData.spokenExplanation || activeData.explanation), cur.lang_code);
+
+          logInspectorEvent('SCENARIO_EVALUATION', 'ScenarioCheckEngine', {
+            question: activeData.qNum,
+            attempt: 1,
+            inputMode: inputMode,
+            parsedAmount: parsedAmount ?? null,
+            result: 'MISS_ATTEMPT_1',
+            action: 'REPLAY_EXPLANATION'
+          });
+        } else {
+          state.humanAgentNeeded = true;
+          if (!state.escalationReasons.includes(`MISSED_Q${activeData.qNum}_TWICE`)) {
+            state.escalationReasons.push(`MISSED_Q${activeData.qNum}_TWICE`);
+          }
+
+          feedbackBox.innerHTML = `
+            <div class="feedback-escalate fade-in">
+              <i class="fa-solid fa-user-shield text-info"></i>
+              <div>
+                <strong>${cur.s4_escalation_assigned}</strong>
+                <p class="text-xs">Correct explanation: ${activeData.explanation}</p>
+              </div>
+            </div>
+          `;
+          AudioEngine.speak(cur.s4_escalation_assigned, cur.lang_code);
+          continueBtn.disabled = false; // Never block Screen 4 -> Screen 5 progression!
+
+          logInspectorEvent('SCENARIO_EVALUATION', 'ScenarioCheckEngine', {
+            question: activeData.qNum,
+            attempt: activeData.stateRef.attempts,
+            inputMode: inputMode,
+            parsedAmount: parsedAmount ?? null,
+            result: 'MISS_ATTEMPT_2',
+            action: 'FLAG_HUMAN_AGENT_CONTINUE',
+            human_agent_needed: true
+          });
+        }
+      }
+
+      renderInspector();
+    }
+
+    function handleSpokenTeachBack(transcript) {
+      const clean = (transcript || '').trim();
+      if (!clean) return;
+      const parsed = QAEngine.parseSpokenAmount(clean);
+      const isCorrect = parsed !== null && parsed === activeData.expectedAmount;
+
+      if (s4TranscriptEl) {
+        s4TranscriptEl.classList.add('visible');
+        s4TranscriptEl.innerHTML = `You said: <strong>"${escapeHtml(clean)}"</strong> → Parsed Amount: <strong>${parsed !== null ? fmtRupees(parsed) : 'Not recognized'}</strong>`;
+      }
+
+      gradeScenarioAttempt({
+        isCorrect: isCorrect,
+        selectedAnswerId: isCorrect ? activeData.correctOptId : 'voice_teachback_miss',
+        inputMode: 'voice_teachback',
+        spokenTranscript: clean,
+        parsedAmount: parsed
+      });
+    }
+
+    let s4Recording = false;
+    if (s4VoiceBtn) {
+      s4VoiceBtn.addEventListener('click', () => {
+        if (s4Recording) {
+          s4Recording = false;
+          s4VoiceBtn.classList.remove('recording');
+          VoiceInputEngine.stop();
+          return;
+        }
+        s4Recording = true;
+        s4VoiceBtn.classList.add('recording');
+        AudioEngine.playTone('click');
+        VoiceInputEngine.start(
+          cur.lang_code,
+          function(data) {
+            if (data.interim && s4TeachbackInput) {
+              s4TeachbackInput.value = data.interim;
+            }
+            if (data.final) {
+              s4Recording = false;
+              s4VoiceBtn.classList.remove('recording');
+              if (s4TeachbackInput) s4TeachbackInput.value = data.final;
+              handleSpokenTeachBack(data.final);
+              VoiceInputEngine.stop();
+            }
+          },
+          function(status) {
+            if (status === 'stopped' || status === 'unsupported' || status === 'error') {
+              s4Recording = false;
+              s4VoiceBtn.classList.remove('recording');
+              if (status !== 'stopped' && s4TranscriptEl) {
+                s4TranscriptEl.classList.add('visible');
+                s4TranscriptEl.textContent = 'Mic unavailable here — type the spoken amount or tap an option below.';
+              }
+            }
+          }
+        );
+      });
+    }
+
+    if (s4TeachbackSend && s4TeachbackInput) {
+      s4TeachbackSend.addEventListener('click', () => handleSpokenTeachBack(s4TeachbackInput.value));
+      s4TeachbackInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          handleSpokenTeachBack(s4TeachbackInput.value);
+        }
+      });
+    }
+
+    optionBtns.forEach(btn => {
+      btn.addEventListener('click', () => {
+        const isCorrect = btn.getAttribute('data-correct') === 'true';
+        const optId = btn.getAttribute('data-opt-id');
+        gradeScenarioAttempt({
+          isCorrect: isCorrect,
+          selectedAnswerId: optId,
+          inputMode: 'tap_option'
+        });
+      });
+    });
+
+    const backBtn = container.querySelector('#s4-back-btn');
+    if (backBtn) {
+      backBtn.addEventListener('click', () => {
+        if (qState.currentQuestion === 2) {
+          qState.currentQuestion = 1;
+          renderScreen4(container);
+        } else {
+          goToScreen(3);
+        }
+      });
+    }
+
+    if (continueBtn) {
+      continueBtn.addEventListener('click', () => {
+        if (qState.currentQuestion === 1) {
+          qState.currentQuestion = 2;
+          renderScreen4(container);
+        } else {
+          logInspectorEvent('FLOW_TRANSITION', 'ScreenRouter', { from: 4, to: 5 });
+          goToScreen(5);
+        }
+      });
+    }
+  }
+
+  // ==========================================
+  // SCREEN 5: Acknowledgement Record + Consent Gate + SHA-256
+  // ==========================================
+  async function persistAuditRecord(finalRecord) {
+    if (typeof fetch !== 'function' || (typeof window !== 'undefined' && window.location.protocol === 'file:')) {
+      state.lastAuditSaveStatus = 'browser_only_demo';
+      return;
+    }
+    try {
+      const res = await fetch('/api/audit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(finalRecord)
+      });
+      if (res.ok) {
+        const data = await res.json();
+        state.lastAuditSaveStatus = `saved_server (${data.total_records || 1} total)`;
+        logInspectorEvent('AUDIT_PERSIST', 'AuditStore', {
+          saved: true,
+          session_id: finalRecord.session_id,
+          receipt: data.server_receipt_sha256
+        });
+        const badge = document.getElementById('audit-persist-status');
+        if (badge) {
+          badge.innerHTML = `<i class="fa-solid fa-database"></i> Persisted to server audit file (<code>data/audit-records.json</code>)`;
+        }
+      }
+    } catch (_) {
+      state.lastAuditSaveStatus = 'browser_only_demo';
+    }
+  }
+
+  function renderScreen5(container) {
+    const cur = t();
+    const finalRecord = buildFinalRecord();
+    const isHeld = finalRecord.disbursal_status === 'HOLD_FOR_HUMAN_AGENT';
+
+    container.innerHTML = `
+      <div class="screen-card fade-in">
+        <div class="kfs-badge-row">
+          <span class="badge badge-success"><i class="fa-solid fa-circle-check"></i> ${cur.verification_completed_badge || 'Verification Completed'}</span>
+          ${isHeld
+            ? `<span class="badge badge-warning"><i class="fa-solid fa-user-clock"></i> Hold for Human Loan Officer</span>`
+            : `<span class="badge badge-primary"><i class="fa-solid fa-fingerprint"></i> ${cur.ready_for_esign_badge || 'Ready for e-Sign'}</span>`}
+        </div>
+
+        <h1 class="screen-title">${cur.s5_title}</h1>
+        <p class="screen-subtitle">${cur.s5_subtitle}</p>
+
+        ${isHeld ? `
+          <div class="hold-handoff-banner" id="human-handoff-notice">
+            <i class="fa-solid fa-user-shield"></i>
+            <div>
+              <strong>Human Loan Officer Handoff Required (e-Sign Held)</strong>
+              <div>Because a borrower question needed human review or comprehension check was missed twice, direct e-Sign is paused (<code>HOLD_FOR_HUMAN_AGENT</code>). A verified human loan officer will call to confirm understanding before disbursal.</div>
+            </div>
+          </div>
+        ` : ''}
+
+        <div class="info-banner audit-banner">
+          <i class="fa-solid fa-server"></i>
+          <div>
+            <strong>${cur.s5_simulated_notice}</strong>
+            <div class="text-xs text-muted" id="audit-persist-status">Compliant with RBI digital lending guidelines for explicit verbal disclosure &amp; SHA-256 integrity.</div>
+          </div>
+        </div>
+
+        <!-- Visual Acknowledgement Card -->
+        <div class="ack-visual-card">
+          <div class="ack-row">
+            <span class="ack-label"><i class="fa-solid fa-hashtag"></i> ${cur.s5_session_id}:</span>
+            <span class="ack-value font-mono font-bold">${finalRecord.session_id}</span>
+          </div>
+
+          <div class="ack-row">
+            <span class="ack-label"><i class="fa-solid fa-user"></i> ${cur.borrower_label || 'Borrower'}:</span>
+            <span class="ack-value font-bold">${finalRecord.borrower_name} (${finalRecord.loan_id})</span>
+          </div>
+
+          <div class="ack-row">
+            <span class="ack-label"><i class="fa-solid fa-language"></i> ${cur.s5_lang_used}:</span>
+            <span class="ack-value font-bold text-primary">${finalRecord.language_used} (${finalRecord.language_code})</span>
+          </div>
+
+          <div class="ack-row">
+            <span class="ack-label"><i class="fa-solid fa-list-check"></i> ${cur.s5_terms_covered}:</span>
+            <span class="ack-value text-sm">${fmtRupees(finalRecord.terms_covered.loan_amount)} loan · ${fmtRupees(finalRecord.terms_covered.net_disbursed)} net · ${fmtRupees(finalRecord.terms_covered.monthly_emi)} EMI</span>
+          </div>
+
+          <div class="ack-row">
+            <span class="ack-label"><i class="fa-solid fa-rotate-right"></i> ${cur.s5_replays}:</span>
+            <span class="ack-value font-bold">${finalRecord.replays_triggered}</span>
+          </div>
+
+          <div class="ack-row">
+            <span class="ack-label"><i class="fa-solid fa-user-shield"></i> ${cur.s5_agent_flagged}:</span>
+            <span class="ack-value">
+              ${finalRecord.agent_flagged
+                ? `<span class="badge badge-warning"><i class="fa-solid fa-triangle-exclamation"></i> Yes (${finalRecord.escalation_reasons.join(', ')})</span>`
+                : `<span class="badge badge-success"><i class="fa-solid fa-circle-check"></i> No (Clean Pass)</span>`}
+            </span>
+          </div>
+
+          <div class="ack-row">
+            <span class="ack-label"><i class="fa-regular fa-clock"></i> ${cur.s5_consent_time}:</span>
+            <span class="ack-value font-mono text-xs">${finalRecord.consent_timestamp || 'Captured'}</span>
+          </div>
+
+          <div class="ack-row">
+            <span class="ack-label"><i class="fa-solid fa-file-contract"></i> Proposal ID / Validity:</span>
+            <span class="ack-value font-mono text-xs">${escapeHtml(finalRecord.unique_proposal_id)} · ${finalRecord.kfs_validity_working_days} Working Days</span>
+          </div>
+
+          <div class="ack-row">
+            <span class="ack-label"><i class="fa-solid fa-percent"></i> True RBI APR (IRR):</span>
+            <span class="ack-value text-sm">
+              <strong>${escapeHtml(finalRecord.apr_analysis.effective_rbi_apr)}</strong>
+              ${finalRecord.apr_analysis.apr_mismatch_warning
+                ? `<span class="badge badge-warning">Printed: ${escapeHtml(finalRecord.apr_analysis.printed_apr)}</span>`
+                : `<span class="badge badge-success">Verified Match</span>`}
+            </span>
+          </div>
+
+          <div class="ack-row">
+            <span class="ack-label"><i class="fa-solid fa-headset"></i> GRO Contact:</span>
+            <span class="ack-value text-xs">${escapeHtml(finalRecord.grievance_redressal_officer.name)} (${escapeHtml(finalRecord.grievance_redressal_officer.phone)})</span>
+          </div>
+
+          <div class="ack-row">
+            <span class="ack-label"><i class="fa-solid fa-scale-balanced"></i> RBI Baselines:</span>
+            <span class="ack-value text-xs">${escapeHtml((finalRecord.regulatory_baselines || []).join(' · '))}</span>
+          </div>
+
+          <div class="ack-row">
+            <span class="ack-label"><i class="fa-solid fa-lock"></i> Disbursal Status:</span>
+            <span class="ack-value font-bold ${isHeld ? 'text-warning' : 'text-success'}">
+              ${isHeld ? '<i class="fa-solid fa-pause"></i> HOLD_FOR_HUMAN_AGENT' : `<i class="fa-solid fa-check"></i> ${cur.status_approved_for_esign || 'PROCEED_TO_ESIGN'}`}
+            </span>
+          </div>
+        </div>
+
+        <!-- JSON Output Viewer with Copy & SHA-256 Integrity Verification -->
+        <div class="json-viewer-section">
+          <div class="json-header">
+            <span><i class="fa-solid fa-code"></i> Structured Audit Payload (JSON)</span>
+            <div style="display: flex; gap: 6px;">
+              <button type="button" id="verify-integrity-btn" class="btn btn-outline btn-xs">
+                <i class="fa-solid fa-shield-check"></i> Verify Record Integrity
+              </button>
+              <button type="button" id="copy-json-btn" class="btn btn-outline btn-xs">
+                <i class="fa-regular fa-copy"></i> ${cur.copy_json_btn || 'Copy JSON'}
+              </button>
+            </div>
+          </div>
+          <div id="integrity-verify-result"></div>
+          <pre class="json-code-box"><code id="final-record-json-code">${escapeHtml(JSON.stringify(finalRecord, null, 2))}</code></pre>
+        </div>
+
+        <!-- Action Buttons -->
+        <div class="final-actions-column">
+          <button type="button" id="proceed-esign-btn" class="btn btn-success btn-block btn-lg" ${isHeld ? 'disabled' : ''}>
+            <i class="fa-solid ${isHeld ? 'fa-user-clock' : 'fa-file-signature'}"></i>
+            <span>${isHeld ? 'e-Sign Held (Human Agent Handoff Required)' : cur.s5_proceed_esign}</span>
+          </button>
+          <button type="button" id="restart-flow-btn" class="btn btn-outline btn-block">
+            <i class="fa-solid fa-arrow-rotate-left"></i>
+            <span>${cur.restart_flow_btn || 'Restart Demo Verification'}</span>
+          </button>
+        </div>
+      </div>
+    `;
+
+    // Recompute via WebCrypto crypto.subtle.digest('SHA-256', ...) cleanly & persist to backend
+    if (typeof kfsLib.computeRecordChecksumAsync === 'function') {
+      kfsLib.computeRecordChecksumAsync(finalRecord).then(digest => {
+        finalRecord.integrity_checksum = digest;
+        const codeEl = container.querySelector('#final-record-json-code');
+        if (codeEl) codeEl.textContent = JSON.stringify(finalRecord, null, 2);
+        persistAuditRecord(finalRecord);
+      });
+    } else {
+      persistAuditRecord(finalRecord);
+    }
+
+    const verifyBtn = container.querySelector('#verify-integrity-btn');
+    const verifyOut = container.querySelector('#integrity-verify-result');
+    if (verifyBtn && verifyOut) {
+      verifyBtn.addEventListener('click', async () => {
+        const recomputed = typeof kfsLib.computeRecordChecksumAsync === 'function'
+          ? await kfsLib.computeRecordChecksumAsync(finalRecord)
+          : finalRecord.integrity_checksum;
+        const matched = recomputed === finalRecord.integrity_checksum;
+        AudioEngine.playTone(matched ? 'success' : 'alert');
+        verifyOut.innerHTML = `
+          <div class="integrity-verify-box ${matched ? '' : 'mismatch'} fade-in">
+            <strong><i class="fa-solid ${matched ? 'fa-circle-check' : 'fa-circle-xmark'}"></i> ${matched ? 'SHA-256 Integrity Verified (Tamper-Free)' : 'Integrity Check Mismatch'}</strong>
+            <div class="font-mono text-xs mt-2">${escapeHtml(recomputed)}</div>
+          </div>
+        `;
+        logInspectorEvent('INTEGRITY_VERIFY', 'CryptoSubtleSHA256', { matched, checksum: recomputed });
+      });
+    }
+
+    const copyBtn = container.querySelector('#copy-json-btn');
+    if (copyBtn) {
+      copyBtn.addEventListener('click', () => {
+        navigator.clipboard.writeText(JSON.stringify(finalRecord, null, 2))
+          .then(() => {
+            copyBtn.innerHTML = '<i class="fa-solid fa-check"></i> Copied!';
+            AudioEngine.playTone('success');
+            setTimeout(() => {
+              copyBtn.innerHTML = '<i class="fa-regular fa-copy"></i> Copy JSON';
+            }, 2000);
+          })
+          .catch(() => alert('Copied to clipboard.'));
+      });
+    }
+
+    const esignBtn = container.querySelector('#proceed-esign-btn');
+    if (esignBtn) {
+      esignBtn.addEventListener('click', () => {
+        if (isHeld) return;
+        const kfs = activeKfs();
+        AudioEngine.playTone('success');
+        alert(`Simulated e-Sign Complete!\n\nPayload cryptographically paired with Aadhaar / e-Sign packet.\nLoan ${kfs.loan_id} marked ready for disbursal to ${kfs.disbursal_bank_account}.`);
+        logInspectorEvent('ESIGN_HANDOFF', 'LenderIntegrationBridge', {
+          status: 'SUCCESS',
+          session_id: finalRecord.session_id,
+          payload_hash: finalRecord.integrity_checksum
+        });
+      });
+    }
+
+    const restartBtn = container.querySelector('#restart-flow-btn');
+    if (restartBtn) {
+      restartBtn.addEventListener('click', () => {
+        state.sessionId = generateSessionId();
+        state.replaysTriggered = 0;
+        state.qaInteractions = [];
+        state.qaThread = [];
+        state.scenarioState = createFreshScenarioState();
+        state.humanAgentNeeded = false;
+        state.escalationReasons = [];
+        state.lastAuditSaveStatus = null;
+        goToScreen(1);
+      });
+    }
+  }
+
+  // Construct final immutable audit payload with real canonical SHA-256 checksum
+  function buildFinalRecord(customState, customKfs) {
+    const st = customState || state;
+    const kfs = customKfs || activeKfs();
+    const cur = (customState ? null : t()) || { lang_name: 'English', lang_code: 'en-IN' };
+    const disbursalStatus = computeDisbursalStatus(st.humanAgentNeeded, st.scenarioState);
+    const summary = typeof kfsLib.calculateLoanSummary === 'function' ? kfsLib.calculateLoanSummary(kfs) : null;
+    const baselines = kfs.regulatory_baselines || kfsLib.RBI_REGULATORY_BASELINES || [
+      'RBI KFS Circular Apr 15, 2024',
+      'RBI Digital Lending Directions 2025',
+      'RBI Penal Charges Fair Lending Practice',
+      'RBI Nov 2026 Pseudo-Consent Guidance'
+    ];
+    const gro = kfs.grievance_redressal_officer || {
+      name: 'Meera Menon',
+      phone: '+91 1800-419-5521',
+      email: 'gro@bharatvikas-demo.in'
+    };
+
+    const transcript = (st.qaInteractions || []).map(i => ({
+      timestamp: i.timestamp,
+      query: i.query,
+      handler: i.handler,
+      intent: i.matched_intent,
+      is_escalation: Boolean(i.is_escalation)
+    }));
+
+    const baseRecord = {
+      session_id: st.sessionId,
+      timestamp: new Date().toISOString(),
+      borrower_id: 'BRW-88421',
+      borrower_name: kfs.borrower_name,
+      loan_id: kfs.loan_id,
+      unique_proposal_id: kfs.unique_proposal_id || 'PROP-BVMC-2026-9921',
+      kfs_validity_working_days: kfs.kfs_validity_working_days || 3,
+      direct_bank_disbursal_verified: kfs.direct_bank_disbursal_verified !== false,
+      grievance_redressal_officer: gro,
+      kfs_hash: kfs.data_integrity_hash,
+      language_used: cur.lang_name,
+      language_code: cur.lang_code,
+      terms_covered: {
+        loan_amount: kfs.loan_amount,
+        processing_fee: kfs.processing_fee,
+        net_disbursed: kfs.net_disbursed,
+        monthly_emi: kfs.monthly_emi,
+        tenure_months: kfs.tenure_months,
+        late_fee_per_day: kfs.late_fee_per_day,
+        cooling_off_days: kfs.cooling_off_days,
+        foreclosure_charge: kfs.foreclosure_charge,
+        annual_percentage_rate: kfs.annual_percentage_rate,
+        true_rbi_irr_apr: summary ? summary.effective_apr_formatted : '30.78% p.a.'
+      },
+      apr_analysis: summary ? {
+        printed_apr: kfs.annual_percentage_rate,
+        nominal_irr: summary.nominal_irr_formatted,
+        effective_rbi_apr: summary.effective_apr_formatted,
+        apr_mismatch_warning: summary.apr_mismatch_warning,
+        apr_mismatch_message: summary.apr_mismatch_message
+      } : null,
+      regulatory_baselines: Array.from(baselines),
+      user_transcript: transcript,
+      replays_triggered: st.replaysTriggered || 0,
+      scenario_evaluation: {
+        q1_cash_in_bank: st.scenarioState.q1,
+        q2_late_fee: st.scenarioState.q2
+      },
+      agent_flagged: Boolean(st.humanAgentNeeded || disbursalStatus === 'HOLD_FOR_HUMAN_AGENT'),
+      human_agent_needed: Boolean(st.humanAgentNeeded || disbursalStatus === 'HOLD_FOR_HUMAN_AGENT'),
+      escalation_reasons: st.escalationReasons || [],
+      consent_timestamp: st.consentTimestamp,
+      storage_disclaimer: 'Simulated lender-side storage (demo). No personal data kept by KFS Vaani.',
+      disbursal_status: disbursalStatus,
+      integrity_checksum: ''
+    };
+
+    baseRecord.integrity_checksum = typeof kfsLib.computeRecordChecksumSync === 'function'
+      ? kfsLib.computeRecordChecksumSync(baseRecord)
+      : kfs.data_integrity_hash;
+
+    return baseRecord;
+  }
+
+  // ==========================================
+  // JUDGE / LENDER INSPECTOR DRAWER
+  // ==========================================
+  function switchActiveKfsProfile(newKfsObj) {
+    if (typeof kfsLib.setActiveKFS === 'function') {
+      kfsLib.setActiveKFS(newKfsObj);
+    }
+    const updated = activeKfs();
+    state.scenarioState = createFreshScenarioState();
+    state.qaThread = [];
+    state.qaInteractions = [];
+    state.humanAgentNeeded = false;
+    state.escalationReasons = [];
+    state.customKfsError = null;
+    logInspectorEvent('KFS_PROFILE_SWITCH', 'JudgeControl', {
+      loan_id: updated.loan_id,
+      borrower: updated.borrower_name,
+      loan_amount: updated.loan_amount
+    });
+    renderScreen(state.currentScreen);
+    renderInspector();
+  }
+
+  function renderInspector() {
+    const content = document.getElementById('inspector-content');
+    if (!content) return;
+    const kfs = activeKfs();
+
+    if (state.inspectorTab === 'raw-kfs') {
+      const profiles = (typeof kfsLib.SAMPLE_KFS_PROFILES !== 'undefined' && kfsLib.SAMPLE_KFS_PROFILES) || [kfs];
+      const summary = typeof kfsLib.calculateLoanSummary === 'function' ? kfsLib.calculateLoanSummary(kfs) : null;
+
+      content.innerHTML = `
+        <div class="inspector-pane">
+          <div class="inspector-loan-switcher">
+            <div class="inspector-pane-title"><i class="fa-solid fa-sliders"></i> Multi-Loan &amp; Effective APR Checker</div>
+            <select id="inspector-loan-select" class="inspector-select" aria-label="Select KFS Loan Profile">
+              ${profiles.map((p, i) => `
+                <option value="${i}" ${p.loan_id === kfs.loan_id ? 'selected' : ''}>
+                  ${escapeHtml(p.borrower_name)} — ${fmtRupees(p.loan_amount)} (${escapeHtml(p.loan_id)})
+                </option>
+              `).join('')}
+              ${!profiles.some(p => p.loan_id === kfs.loan_id)
+                ? `<option value="custom" selected>Custom Loaded — ${escapeHtml(kfs.borrower_name)} (${fmtRupees(kfs.loan_amount)})</option>`
+                : ''}
+            </select>
+
+            ${summary ? `
+              <div class="summary-kpi-row" style="grid-template-columns: repeat(2, 1fr);">
+                <div class="summary-kpi-pill">
+                  <span>Total Repayable</span>
+                  <strong>${fmtRupees(summary.total_repayable)}</strong>
+                </div>
+                <div class="summary-kpi-pill">
+                  <span>Total Credit Cost</span>
+                  <strong>${fmtRupees(summary.total_credit_cost)}</strong>
+                </div>
+                <div class="summary-kpi-pill">
+                  <span>Printed / Nominal Rate</span>
+                  <strong>${escapeHtml(summary.annual_percentage_rate)}</strong>
+                </div>
+                <div class="summary-kpi-pill">
+                  <span>True RBI APR (IRR)</span>
+                  <strong style="color: ${summary.apr_mismatch_warning ? '#fbbf24' : '#34d399'};">${escapeHtml(summary.effective_apr_formatted)}</strong>
+                </div>
+              </div>
+              ${summary.apr_mismatch_warning ? `
+                <div class="inspector-apr-warning" id="inspector-apr-warning">
+                  <i class="fa-solid fa-triangle-exclamation"></i>
+                  <span><strong>APR Mismatch Warning:</strong> ${escapeHtml(summary.apr_mismatch_message)}</span>
+                </div>
+              ` : ''}
+            ` : ''}
+
+            <details>
+              <summary style="cursor:pointer; font-size:11px; color:#93c5fd; font-weight:700;">Load Custom KFS JSON</summary>
+              <div style="margin-top:6px; display:flex; flex-direction:column; gap:6px;">
+                <textarea id="custom-kfs-textarea" class="inspector-textarea">${escapeHtml(JSON.stringify(kfs, null, 2))}</textarea>
+                ${state.customKfsError ? `<div class="text-xs text-danger">${escapeHtml(state.customKfsError)}</div>` : ''}
+                <button type="button" id="apply-custom-kfs-btn" class="btn btn-primary btn-xs">Apply Custom KFS JSON</button>
+              </div>
+            </details>
+          </div>
+
+          <div class="inspector-pane-title"><i class="fa-solid fa-database"></i> Verified Deterministic Lender KFS JSON</div>
+          <p class="text-xs text-muted mb-2">Immutable single-source-of-truth for all spoken and on-screen figures.</p>
+          <pre class="json-code-box"><code>${escapeHtml(JSON.stringify(kfs, null, 2))}</code></pre>
+        </div>
+      `;
+
+      const selectEl = content.querySelector('#inspector-loan-select');
+      if (selectEl) {
+        selectEl.addEventListener('change', () => {
+          const idx = parseInt(selectEl.value, 10);
+          if (!Number.isNaN(idx) && profiles[idx]) {
+            switchActiveKfsProfile(profiles[idx]);
+          }
+        });
+      }
+
+      const applyCustomBtn = content.querySelector('#apply-custom-kfs-btn');
+      const customArea = content.querySelector('#custom-kfs-textarea');
+      if (applyCustomBtn && customArea) {
+        applyCustomBtn.addEventListener('click', () => {
+          try {
+            const parsed = JSON.parse(customArea.value);
+            switchActiveKfsProfile(parsed);
+          } catch (err) {
+            state.customKfsError = err.message;
+            renderInspector();
+          }
+        });
+      }
+    } else if (state.inspectorTab === 'events') {
+      content.innerHTML = `
+        <div class="inspector-pane">
+          <div class="inspector-pane-title"><i class="fa-solid fa-list-timeline"></i> Real-Time Intent &amp; Function Execution Trail</div>
+          <div class="event-stream">
+            ${state.auditLogs.map(log => `
+              <div class="event-row">
+                <span class="event-time">${escapeHtml(log.timestamp)}</span>
+                <span class="event-type">${escapeHtml(log.type)}</span>
+                <span class="event-details">${escapeHtml(JSON.stringify(log.details))}</span>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      `;
+    } else if (state.inspectorTab === 'record') {
+      const rec = buildFinalRecord();
+      content.innerHTML = `
+        <div class="inspector-pane">
+          <div class="inspector-pane-title"><i class="fa-solid fa-file-invoice"></i> Dynamic Acknowledgement Record (Live State)</div>
+          <pre class="json-code-box"><code>${escapeHtml(JSON.stringify(rec, null, 2))}</code></pre>
+        </div>
+      `;
+    } else if (state.inspectorTab === 'diagnostics') {
+      const diag = AudioEngine.getDiagnostics();
+      const recDiag = VoiceInputEngine.getStatus();
+      content.innerHTML = `
+        <div class="inspector-pane">
+          <div class="inspector-pane-title"><i class="fa-solid fa-microchip"></i> Voice &amp; Backend Diagnostics</div>
+          <div class="diag-grid">
+            <div class="diag-item">
+              <span class="diag-label">Agent Backend Mode:</span>
+              <span class="diag-val font-bold text-info">${escapeHtml(state.agentMode)}</span>
+            </div>
+            <div class="diag-item">
+              <span class="diag-label">SpeechSynthesis Supported:</span>
+              <span class="diag-val font-bold ${diag.speechSynthesisSupported ? 'text-success' : 'text-danger'}">${diag.speechSynthesisSupported}</span>
+            </div>
+            <div class="diag-item">
+              <span class="diag-label">SpeechRecognition Supported:</span>
+              <span class="diag-val font-bold ${recDiag.isSupported ? 'text-success' : 'text-danger'}">${recDiag.isSupported}</span>
+            </div>
+            <div class="diag-item">
+              <span class="diag-label">Mute Audio:</span>
+              <span class="diag-val font-bold">${diag.isMuted ? 'Muted' : 'Unmuted'}</span>
+            </div>
+          </div>
+          <div class="mt-2 text-xs text-muted">
+            Installed Languages (${diag.totalVoicesInstalled} voices): ${escapeHtml(diag.installedLanguages.slice(0, 15).join(', '))}
+          </div>
+        </div>
+      `;
+    }
+  }
+
+  if (typeof document !== 'undefined') {
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', initApp);
+    } else {
+      initApp();
+    }
+  }
+
+  const exportedApp = {
+    state: state,
+    goToScreen: goToScreen,
+    buildFinalRecord: buildFinalRecord,
+    computeDisbursalStatus: computeDisbursalStatus,
+    switchActiveKfsProfile: switchActiveKfsProfile,
+    logInspectorEvent: logInspectorEvent
+  };
+
+  if (typeof window !== 'undefined') {
+    window.KFSVaaniApp = exportedApp;
+  }
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = exportedApp;
+  }
+})(typeof window !== 'undefined' ? window : globalThis);

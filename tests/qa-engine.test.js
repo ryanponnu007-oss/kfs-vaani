@@ -1,0 +1,367 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const crypto = require('node:crypto');
+
+const kfsData = require('../kfs-data.js');
+const QAEngine = require('../qa-engine.js');
+const appModule = require('../app.js');
+const { createApp } = require('../server.js');
+
+// =========================================================================
+// 1. Original Screen 3 Intents (Preservation / Non-Regression)
+// =========================================================================
+test('Original Screen 3 intents remain deterministic and accurate across languages', () => {
+  kfsData.setActiveKFS(kfsData.LENDER_KFS_DATA);
+
+  // 3 days late
+  const r3 = QAEngine.processQuery('What if my EMI is 3 days late?', 'en');
+  assert.equal(r3.handler, 'LATE_PAYMENT_CALCULATOR');
+  assert.equal(r3.extracted_days, 3);
+  assert.equal(r3.calculation.totalLateFee, 450);
+  assert.equal(r3.calculation.formula, '3 days × ₹150 = ₹450');
+
+  // Malayalam 3 days spoken words preserved
+  const r3Ml = QAEngine.processQuery('തവണ 3 ദിവസം വൈകിയാൽ എത്ര ഫീസ്?', 'ml');
+  assert.equal(r3Ml.extracted_days, 3);
+  assert.equal(r3Ml.calculation.totalLateFee, 450);
+  assert.match(r3Ml.spoken_text, /നാനൂറ്റമ്പത് രൂപ/);
+
+  // Tamil 3 days spoken words preserved
+  const r3Ta = QAEngine.processQuery('தவணை 3 நாட்கள் தாமதமானால் அபராதம் என்ன?', 'ta');
+  assert.equal(r3Ta.extracted_days, 3);
+  assert.equal(r3Ta.calculation.totalLateFee, 450);
+  assert.match(r3Ta.spoken_text, /நானூற்று ஐம்பது ரூபாய்/);
+
+  // 5 days late
+  const r5 = QAEngine.processQuery('What if I am 5 days late?', 'en');
+  assert.equal(r5.extracted_days, 5);
+  assert.equal(r5.calculation.totalLateFee, 750);
+
+  // Foreclosure ₹0
+  const fc = QAEngine.processQuery('Can I close loan early? Any fee?', 'en');
+  assert.equal(fc.handler, 'APPROVED_FAQ_LOOKUP');
+  assert.equal(fc.matched_intent, 'foreclosure_inquiry');
+  assert.match(fc.headline, /₹0/);
+
+  // Cooling-off (including Tamil chip containing "நாட்கள்"!)
+  for (const [lang, chip] of [
+    ['en', 'What is cooling-off period?'],
+    ['ml', 'കൂളിംഗ് ഓഫ് (റദ്ദാക്കൽ) കാലാവധി എത്ര?'],
+    ['hi', 'कूलिंग-ऑफ अवधि क्या है?'],
+    ['ta', 'கூலிங்-ஆஃப் (ரத்து செய்யும்) அவகாசம் எத்தனை நாட்கள்?']
+  ]) {
+    const co = QAEngine.processQuery(chip, lang);
+    assert.equal(co.handler, 'APPROVED_FAQ_LOOKUP', `Cooling failed for ${lang}`);
+    assert.equal(co.matched_intent, 'cooling_off_inquiry', `Cooling intent mismatch for ${lang}`);
+  }
+
+  // Processing fee / Net Disbursed
+  const pf = QAEngine.processQuery('Why is processing fee cut from bank transfer?', 'en');
+  assert.equal(pf.handler, 'APPROVED_FAQ_LOOKUP');
+  assert.equal(pf.matched_intent, 'disbursal_breakup_inquiry');
+
+  // Out-of-scope escalation chips (must NEVER hit APR FAQ)
+  for (const [lang, chip] of [
+    ['en', 'Can you waive my interest rate?'],
+    ['ml', 'എനിക്ക് പലിശ കുറച്ചു തരാൻ പറ്റുമോ?'],
+    ['hi', 'क्या ब्याज दर कम हो सकती है?'],
+    ['ta', 'வட்டி விகிதத்தை குறைக்க முடியுமா?']
+  ]) {
+    const esc = QAEngine.processQuery(chip, lang);
+    assert.equal(esc.handler, 'OUT_OF_SCOPE_ESCALATION', `Escalation failed for ${lang}`);
+    assert.equal(esc.is_escalation, true);
+  }
+});
+
+// =========================================================================
+// 2. Regression Fixes: "5 days delay -> 3 days" & word-boundary safety
+// =========================================================================
+test('Fixes 5 days delay bug, vernacular spelling variants, and word boundaries', () => {
+  const miss5 = QAEngine.processQuery('what if I miss 5 days', 'en');
+  assert.equal(miss5.extracted_days, 5);
+  assert.equal(miss5.calculation.totalLateFee, 750);
+
+  const fail5 = QAEngine.processQuery('5 days I failed to pay', 'en');
+  assert.equal(fail5.extracted_days, 5);
+  assert.equal(fail5.calculation.totalLateFee, 750);
+
+  const wordFive = QAEngine.processQuery('five days delay', 'en');
+  assert.equal(wordFive.extracted_days, 5);
+  assert.equal(wordFive.calculation.totalLateFee, 750);
+
+  const mlAnchu = QAEngine.processQuery('അഞ്ചു ദിവസം വൈകിയാൽ', 'ml');
+  assert.equal(mlAnchu.extracted_days, 5);
+  assert.equal(mlAnchu.calculation.totalLateFee, 750);
+
+  const hiPaanch = QAEngine.processQuery('पाँच दिन लेट', 'hi');
+  assert.equal(hiPaanch.extracted_days, 5);
+  assert.equal(hiPaanch.calculation.totalLateFee, 750);
+
+  const fifteen = QAEngine.processQuery('fifteen days delay', 'en');
+  assert.equal(fifteen.extracted_days, 15);
+  assert.equal(fifteen.calculation.totalLateFee, 2250);
+
+  const manglish = QAEngine.processQuery('anchu divasam vaikiyal', 'ml');
+  assert.equal(manglish.extracted_days, 5);
+  assert.equal(manglish.calculation.totalLateFee, 750);
+
+  const hinglish = QAEngine.processQuery('5 din miss ho gaya toh kya hoga?', 'hi');
+  assert.equal(hinglish.extracted_days, 5);
+  assert.equal(hinglish.calculation.totalLateFee, 750);
+
+  const weekDelay = QAEngine.processQuery('delayed by a week', 'en');
+  assert.equal(weekDelay.extracted_days, 7);
+  assert.equal(weekDelay.calculation.totalLateFee, 1050);
+
+  // Critical word-boundary regression: "someone" must NOT match "one" -> 1, and must NOT default to 3!
+  const someoneLate = QAEngine.processQuery('someone asked about late fee', 'en');
+  assert.equal(someoneLate.handler, 'LATE_PAYMENT_CALCULATOR');
+  assert.equal(someoneLate.matched_intent, 'late_fee_needs_days');
+  assert.equal(someoneLate.needs_clarification, true);
+  assert.equal(someoneLate.extracted_days, null);
+  assert.equal(someoneLate.calculation, null);
+});
+
+// =========================================================================
+// 3. New Verified KFS Field Handlers & Multi-Loan Calculator
+// =========================================================================
+test('Verified KFS handlers cover APR, Total Repayable, First EMI Date, Bank/Mode, and Multi-Loan', () => {
+  const apr = QAEngine.processQuery('What is the APR or interest rate?', 'en');
+  assert.equal(apr.matched_intent, 'apr_inquiry');
+  assert.match(apr.headline, /18\.5% p\.a\./);
+
+  const emi = QAEngine.processQuery('What is my monthly EMI and total repayable amount?', 'en');
+  assert.equal(emi.matched_intent, 'emi_total_repayable_inquiry');
+  assert.match(emi.display_text, /55,200/);
+
+  const firstEmi = QAEngine.processQuery('When is my first EMI date?', 'en');
+  assert.equal(firstEmi.matched_intent, 'first_emi_date_inquiry');
+  assert.match(firstEmi.headline, /05-Jan-2027/);
+
+  const bank = QAEngine.processQuery('Which bank account and IMPS mode?', 'en');
+  assert.equal(bank.matched_intent, 'disbursal_bank_inquiry');
+  assert.match(bank.headline, /4921/);
+  assert.match(bank.display_text, /IMPS/);
+
+  const summary = kfsData.calculateLoanSummary(kfsData.LENDER_KFS_DATA);
+  assert.equal(summary.total_repayable, 55200);
+  assert.equal(summary.total_credit_cost, 8200);
+
+  // Multi-loan switching: Suresh Kumar (₹25,000, ₹100/day late fee)
+  const sureshKfs = kfsData.SAMPLE_KFS_PROFILES[1];
+  const sureshLate5 = QAEngine.processQuery('5 days late', 'en', sureshKfs);
+  assert.equal(sureshLate5.calculation.totalLateFee, 500);
+  assert.equal(sureshLate5.calculation.ratePerDay, 100);
+});
+
+// =========================================================================
+// 4. Screen 4 Spoken Number Parsing
+// =========================================================================
+test('Screen 4 parseSpokenAmount parses digits and vernacular number words accurately', () => {
+  assert.equal(QAEngine.parseSpokenAmount('47000'), 47000);
+  assert.equal(QAEngine.parseSpokenAmount('₹47,000'), 47000);
+  assert.equal(QAEngine.parseSpokenAmount('47k'), 47000);
+  assert.equal(QAEngine.parseSpokenAmount('forty seven thousand rupees'), 47000);
+  assert.equal(QAEngine.parseSpokenAmount('നാല്പത്തിയേഴായിരം രൂപ'), 47000);
+  assert.equal(QAEngine.parseSpokenAmount('सैंतालीस हजार रुपये'), 47000);
+  assert.equal(QAEngine.parseSpokenAmount('நாற்பத்தேழாயிரம் ரூபாய்'), 47000);
+
+  assert.equal(QAEngine.parseSpokenAmount('450'), 450);
+  assert.equal(QAEngine.parseSpokenAmount('four hundred and fifty'), 450);
+  assert.equal(QAEngine.parseSpokenAmount('നാനൂറ്റമ്പത് രൂപ'), 450);
+  assert.equal(QAEngine.parseSpokenAmount('चार सौ पचास'), 450);
+  assert.equal(QAEngine.parseSpokenAmount('நானூற்று ஐம்பது ரூபாய்'), 450);
+});
+
+// =========================================================================
+// 5. Screen 5 Hard Consent/Hold Gate & Real SHA-256 Checksum
+// =========================================================================
+test('Screen 5 enforces HOLD_FOR_HUMAN_AGENT and computes verifiable SHA-256 checksum', async () => {
+  assert.equal(appModule.computeDisbursalStatus(true, { q1: { passed: true, attempts: 1 }, q2: { passed: true, attempts: 1 } }), 'HOLD_FOR_HUMAN_AGENT');
+  assert.equal(appModule.computeDisbursalStatus(false, { q1: { passed: false, attempts: 2 }, q2: { passed: true, attempts: 1 } }), 'HOLD_FOR_HUMAN_AGENT');
+  assert.equal(appModule.computeDisbursalStatus(false, { q1: { passed: true, attempts: 1 }, q2: { passed: true, attempts: 1 } }), 'PROCEED_TO_ESIGN');
+
+  const recHold = appModule.buildFinalRecord({
+    sessionId: 'KFS-VNI-TEST-0001',
+    consentTimestamp: '2026-12-10T10:00:00.000Z',
+    replaysTriggered: 1,
+    qaInteractions: [{ timestamp: '2026-12-10T10:01:00.000Z', query: 'waive interest', handler: 'OUT_OF_SCOPE_ESCALATION', matched_intent: 'out_of_scope_query', is_escalation: true }],
+    scenarioState: {
+      q1: { attempts: 1, passed: true, selectedAnswer: 'opt_b' },
+      q2: { attempts: 2, passed: false, selectedAnswer: 'opt_a' }
+    },
+    humanAgentNeeded: true,
+    escalationReasons: ['MISSED_Q2_TWICE']
+  }, kfsData.LENDER_KFS_DATA);
+
+  assert.equal(recHold.disbursal_status, 'HOLD_FOR_HUMAN_AGENT');
+  assert.match(recHold.integrity_checksum, /^sha256-[a-f0-9]{64}$/);
+
+  const asyncDigest = await kfsData.computeRecordChecksumAsync(recHold);
+  assert.equal(asyncDigest, recHold.integrity_checksum);
+
+  const nodeDigest = 'sha256-' + crypto.createHash('sha256').update(kfsData.canonicalRecordPayload(recHold)).digest('hex');
+  assert.equal(nodeDigest, recHold.integrity_checksum);
+
+  // Tamper check
+  const tampered = { ...recHold, human_agent_needed: false };
+  const tamperedDigest = await kfsData.computeRecordChecksumAsync(tampered);
+  assert.notEqual(tamperedDigest, recHold.integrity_checksum);
+});
+
+// =========================================================================
+// 6. Zero-Key Express Server (/api/health, /api/agent, /api/audit)
+// =========================================================================
+test('Express server boots with zero API keys, runs deterministic Q&A first, and persists audits', async () => {
+  const savedKey = process.env.GEMINI_API_KEY;
+  delete process.env.GEMINI_API_KEY;
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kfs-vaani-test-'));
+  const app = createApp({ dataDir: tmpDir });
+  const server = await new Promise(resolve => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+
+  try {
+    const port = server.address().port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    // /api/health
+    const healthRes = await fetch(`${baseUrl}/api/health`);
+    assert.equal(healthRes.status, 200);
+    const health = await healthRes.json();
+    assert.equal(health.ok, true);
+    assert.equal(health.mode, 'deterministic_only');
+
+    // /api/agent deterministic first
+    const detRes = await fetch(`${baseUrl}/api/agent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query: 'what if I miss 5 days', lang: 'en' })
+    });
+    assert.equal(detRes.status, 200);
+    const detJson = await detRes.json();
+    assert.equal(detJson.source, 'deterministic_js');
+    assert.equal(detJson.ai_used, false);
+    assert.equal(detJson.calculation.totalLateFee, 750);
+
+    // /api/agent zero-key fallback for conversational question
+    const fbRes = await fetch(`${baseUrl}/api/agent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query: 'Can I pay on the 10th instead of the 5th?', lang: 'en' })
+    });
+    assert.equal(fbRes.status, 200);
+    const fbJson = await fbRes.json();
+    assert.equal(fbJson.source, 'deterministic_fallback');
+    assert.equal(fbJson.ai_used, false);
+    assert.equal(fbJson.is_escalation, true);
+
+    // /api/audit persistence
+    const sampleAudit = {
+      session_id: 'KFS-VNI-API-TEST',
+      loan_id: 'KFS-2026-9921',
+      consent_timestamp: '2026-12-10T12:00:00.000Z',
+      human_agent_needed: false,
+      disbursal_status: 'PROCEED_TO_ESIGN'
+    };
+    const postAudit = await fetch(`${baseUrl}/api/audit`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(sampleAudit)
+    });
+    assert.equal(postAudit.status, 201);
+    const saved = await postAudit.json();
+    assert.equal(saved.saved, true);
+
+    const getAudit = await fetch(`${baseUrl}/api/audit`);
+    const list = await getAudit.json();
+    assert.equal(list.count, 1);
+    assert.equal(list.records[0].session_id, 'KFS-VNI-API-TEST');
+  } finally {
+    server.close();
+    if (savedKey !== undefined) process.env.GEMINI_API_KEY = savedKey;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+// =========================================================================
+// 7. RBI Compliance Rules, IRR Effective APR Solver, Cooling Payoff & GRO
+// =========================================================================
+test('RBI Compliance: IRR APR (~30.78%), mismatch warning, metadata, baselines, cooling payoff & GRO/hidden-fee FAQs', () => {
+  kfsData.setActiveKFS(kfsData.LENDER_KFS_DATA);
+
+  // Required KFS metadata & Regulatory Baselines
+  assert.ok(kfsData.LENDER_KFS_DATA.unique_proposal_id);
+  assert.equal(kfsData.LENDER_KFS_DATA.kfs_validity_working_days, 3);
+  assert.ok(kfsData.LENDER_KFS_DATA.grievance_redressal_officer.name);
+  assert.ok(kfsData.LENDER_KFS_DATA.grievance_redressal_officer.phone);
+  assert.equal(kfsData.LENDER_KFS_DATA.direct_bank_disbursal_verified, true);
+  assert.deepEqual(kfsData.RBI_REGULATORY_BASELINES, [
+    'RBI KFS Circular Apr 15, 2024',
+    'RBI Digital Lending Directions 2025',
+    'RBI Penal Charges Fair Lending Practice',
+    'RBI Nov 2026 Pseudo-Consent Guidance'
+  ]);
+
+  // Exact IRR Effective APR solver: 47000 / 4600 / 12 => ~30.78%
+  const effApr = kfsData.calculateEffectiveAPR(47000, 4600, 12);
+  assert.ok(Math.abs(effApr - 30.78) < 0.05, `Expected ~30.78%, got ${effApr}`);
+
+  // Mismatch warning flagged on Radhika Nair (18.5% printed vs 30.78% true IRR)
+  const radhikaSummary = kfsData.calculateLoanSummary(kfsData.LENDER_KFS_DATA);
+  assert.equal(radhikaSummary.effective_apr_percent, 30.78);
+  assert.equal(radhikaSummary.apr_mismatch_warning, true);
+  assert.match(radhikaSummary.apr_mismatch_message, /APR Mismatch Warning/i);
+
+  // Compliant KFS profile (Lakshmi Devi prints 23.93% matching IRR 23.93%) does NOT flag mismatch
+  const lakshmiSummary = kfsData.calculateLoanSummary(kfsData.SAMPLE_KFS_PROFILES[2]);
+  assert.equal(lakshmiSummary.effective_apr_percent, 23.93);
+  assert.equal(lakshmiSummary.apr_mismatch_warning, false);
+
+  // Audit Record includes regulatory baselines and RBI metadata
+  const rec = appModule.buildFinalRecord({
+    sessionId: 'KFS-VNI-RBI-CHECK',
+    consentTimestamp: '2026-12-10T14:00:00.000Z',
+    qaInteractions: [],
+    scenarioState: { q1: { passed: true, attempts: 1 }, q2: { passed: true, attempts: 1 } },
+    humanAgentNeeded: false
+  }, kfsData.LENDER_KFS_DATA);
+  assert.deepEqual(rec.regulatory_baselines, kfsData.RBI_REGULATORY_BASELINES);
+  assert.equal(rec.kfs_validity_working_days, 3);
+  assert.equal(rec.direct_bank_disbursal_verified, true);
+  assert.equal(rec.apr_analysis.apr_mismatch_warning, true);
+
+  // Late fee notes non-capitalization / non-compounding RBI rule
+  const lateRbi = QAEngine.processQuery('what if I miss 5 days', 'en');
+  assert.match(lateRbi.display_text, /cannot be capitalized or compounded/i);
+
+  // Cooling-off general & specific proportionate APR payoff ("what if I cancel after 2 days?")
+  const cool2 = QAEngine.processQuery('what if I cancel after 2 days?', 'en');
+  assert.equal(cool2.handler, 'APPROVED_FAQ_LOOKUP');
+  assert.equal(cool2.matched_intent, 'cooling_off_payoff_calculation');
+  assert.equal(cool2.cooling_off_payoff.daysHeld, 2);
+  assert.equal(cool2.cooling_off_payoff.penalty, 0);
+  // 47000 * 0.3078 * (2/365) = 79.27 -> 79 => totalPayoff = 47079
+  assert.equal(cool2.cooling_off_payoff.proportionateInterest, 79);
+  assert.equal(cool2.cooling_off_payoff.totalPayoff, 47079);
+  assert.match(cool2.display_text, /proportionate APR/i);
+
+  // GRO FAQ handler
+  const groRes = QAEngine.processQuery('Who is the Grievance Redressal Officer for complaints?', 'en');
+  assert.equal(groRes.handler, 'APPROVED_FAQ_LOOKUP');
+  assert.equal(groRes.matched_intent, 'gro_inquiry');
+  assert.match(groRes.display_text, /Meera Menon/);
+  assert.match(groRes.display_text, /1800-419-5521/);
+
+  // Hidden fees FAQ handler
+  const hiddenRes = QAEngine.processQuery('Are there any hidden fees or extra charges outside KFS?', 'en');
+  assert.equal(hiddenRes.handler, 'APPROVED_FAQ_LOOKUP');
+  assert.equal(hiddenRes.matched_intent, 'hidden_fees_inquiry');
+  assert.match(hiddenRes.display_text, /no fee outside the Key Facts Statement can be charged/i);
+});
