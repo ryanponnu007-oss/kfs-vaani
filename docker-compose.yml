@@ -6,3 +6,4 @@ services:
     environment:
       - PORT=8080
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - SARVAM_API_KEY=${SARVAM_API_KEY:-}

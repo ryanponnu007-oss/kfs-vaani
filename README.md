@@ -16,7 +16,9 @@
 
 2. **Deterministic Q&A First + Optional 24×7 Fact-Fenced Hybrid AI (`qa-engine.js` & `server.js`)**
    - **Zero-Key Deterministic Mode (Default)**: `QAEngine.processQuery()` runs first on every question using word-boundary regexes (`extractDays` for 1–365 days across English, Malayalam, Hindi, Tamil, and Manglish/Hinglish/Tanglish variants), polite clarification when delay days are missing (`needs_clarification: true`), RBI-compliant FAQs (Penal charge non-capitalization rule, Cooling-off exit payoff for `N` days held with proportionate APR + ₹0 penalty, Foreclosure, Processing Fee/Net Cash, Nominal vs True RBI IRR APR, Monthly EMI & Total Repayable, First EMI Date, Disbursal Bank/Mode, Grievance Redressal Officer, and Hidden Fees protection), and non-blocking Human Loan Officer escalation.
-   - **Optional Hybrid AI Mode (`GEMINI_API_KEY`)**: If `GEMINI_API_KEY` is configured in environment / `.env`, open-ended or conversational queries on Screen 3 (`POST /api/agent`) invoke Gemini with a strict fact-fenced system prompt containing only the active KFS JSON, deterministic loan summary, late-fee math table, and the last 6 conversation turns. When absent or offline, it falls back cleanly to deterministic escalation with zero errors.
+   - `server.js` — Express server serving static assets, `GET /api/tts` same-origin TTS proxy (with in-memory LRU cache & optional `SARVAM_API_KEY` Bulbul / Google TTS fallback), `POST /api/transcribe` audio fallback, `POST /api/agent` with deterministic-first routing + Numeric Hallucination Guard, and `POST /api/audit`.
+- `audio-engine.js` — Universal cross-device audio: gesture-unlocked single `sharedAudio` element, same-origin `/api/tts` proxy, strict native-voice check (never sends `ml`/`ta`/`hi` to English SAPI), 60ms Chrome `synth.cancel()` cooldown, and `<=160`-char chunking.
+- `speech-recognition.js` — Native `SpeechRecognition` with automatic `MediaRecorder` + `POST /api/transcribe` fallback on `unsupported` / `service-not-allowed`, and smooth text-input fallback in zero-key mode.
 
 3. **Voice + Screen Together Across 4 Languages (`translations.js`, `audio-engine.js`)**
    - Supports **Malayalam (മലയാളം - priority)**, **English**, **Hindi (हिन्दी)**, and **Tamil (தமிழ்)**.
@@ -79,15 +81,15 @@ kfs-vaani/
 ├── Dockerfile                 # Node 20 Alpine image running Express server on port 8080
 ├── docker-compose.yml         # Maps 8080:8080 with optional GEMINI_API_KEY env pass-through
 ├── package.json               # Express dependency and node --test script
-├── .env.example               # PORT=8080 and optional GEMINI_API_KEY= (empty by default)
-├── server.js                  # Express static server, /api/health, /api/agent, /api/audit
+├── .env.example               # PORT=8080 and optional GEMINI_API_KEY / SARVAM_API_KEY (empty by default)
+├── server.js                  # Express static server, /api/tts, /api/transcribe, /api/agent, /api/audit
 ├── index.html                 # Mobile-first 5-screen HTML shell & Judge Inspector drawer
-├── styles.css                 # High-contrast 48px+ touch target styling
-├── kfs-data.js                # KFS dataset, multi-loan profiles, summary math, SHA-256 helpers
+├── styles.css                 # High-contrast 48px+ styling, 100dvh + safe-area-inset-bottom
+├── kfs-data.js                # KFS dataset, multi-loan profiles, IRR APR math, SHA-256 helpers
 ├── translations.js            # Malayalam, English, Hindi, Tamil UI & TTS scripts
 ├── qa-engine.js               # Deterministic rule-based Q&A, day/amount parsers (Node + Browser)
-├── audio-engine.js            # Web Speech API, strict native-voice check & Audio() TTS fallback
-├── speech-recognition.js      # Web Speech API microphone input wrapper
+├── audio-engine.js            # Gesture-unlocked sharedAudio, same-origin /api/tts, Chrome WebSpeech fix
+├── speech-recognition.js      # Web Speech API + MediaRecorder /api/transcribe universal fallback
 ├── app.js                     # 5-screen state machine, voice teach-back, hold gate, Inspector
 ├── tests/
 │   └── qa-engine.test.js      # Automated unit & API regression tests (node --test)

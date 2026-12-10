@@ -1,23 +1,43 @@
 /**
- * KFS Vaani - Audio Engine (Text-to-Speech & Sound Feedback)
- * Handles Web Speech API, synthesized audio tones, captions sync,
- * and graceful voice fallback when regional voices are missing.
- * Special Feature: Native Audio() fallback for Tamil & Malayalam when Windows lacks native voices.
+ * KFS Vaani - Universal Cross-Device Audio Engine
+ * Works across Desktop Chrome, Android Chrome, Samsung Internet, iPhone Safari, and macOS/Windows/Linux:
+ * - Single reusable sharedAudio element unlocked on first user gesture (bypasses autoplay locks).
+ * - Same-origin /api/tts proxy for regional & missing OS voices (no third-party CORS/tracking blocks).
+ * - Never sends non-Latin script (ml, ta, hi) to an English Web Speech voice.
+ * - 60ms delay after synth.cancel() + <=160-char sentence chunking to prevent Desktop Chrome hangs.
  */
 
 const AudioEngine = (function() {
   let synth = null;
   let availableVoices = [];
   let currentUtterance = null;
-  let currentAudio = null;
+  let sharedAudio = null;
+  let audioUnlocked = false;
   let activeAudioSessionId = 0;
+  let activeSpeakDelayTimer = null;
+  let captionTimerId = null;
   let audioContext = null;
   let isMuted = false;
   let onCaptionUpdateCallback = null;
   let onSpeechEndCallback = null;
 
-  // Initialize Web Speech Synthesis & Web Audio API
+  const SILENT_WAV_DATA_URI = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+
+  function ensureSharedAudio() {
+    if (sharedAudio || typeof Audio === 'undefined') return sharedAudio;
+    sharedAudio = new Audio();
+    sharedAudio.preload = 'auto';
+    if (typeof sharedAudio.setAttribute === 'function') {
+      sharedAudio.setAttribute('playsinline', '');
+      sharedAudio.setAttribute('webkit-playsinline', '');
+    }
+    return sharedAudio;
+  }
+
+  // Initialize Web Speech Synthesis, reusable Audio(), and gesture unlock listener
   function init() {
+    ensureSharedAudio();
+
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       synth = window.speechSynthesis;
       loadVoices();
@@ -28,11 +48,72 @@ const AudioEngine = (function() {
 
     try {
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      if (AudioCtx) {
+      if (AudioCtx && !audioContext) {
         audioContext = new AudioCtx();
       }
     } catch (e) {
-      console.warn("Web Audio Context not initialized:", e);
+      console.warn('Web Audio Context not initialized:', e);
+    }
+
+    if (typeof document !== 'undefined') {
+      const firstGestureUnlock = () => {
+        unlock();
+        if (audioUnlocked) {
+          document.removeEventListener('pointerdown', firstGestureUnlock);
+          document.removeEventListener('touchstart', firstGestureUnlock);
+          document.removeEventListener('click', firstGestureUnlock);
+        }
+      };
+      document.addEventListener('pointerdown', firstGestureUnlock, { passive: true });
+      document.addEventListener('touchstart', firstGestureUnlock, { passive: true });
+      document.addEventListener('click', firstGestureUnlock, { passive: true });
+    }
+  }
+
+  /**
+   * Unlock AudioContext and reusable sharedAudio element on first user tap/click
+   * so async /api/agent replies and multi-chunk audio never hit autoplay restrictions.
+   */
+  function unlock() {
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!audioContext && AudioCtx) {
+        audioContext = new AudioCtx();
+      }
+      if (audioContext && audioContext.state === 'suspended') {
+        audioContext.resume().catch(() => {});
+      }
+    } catch (_) {}
+
+    if (audioUnlocked) return;
+    const audio = ensureSharedAudio();
+    if (!audio) return;
+
+    // Do not interrupt if real speech audio is already playing
+    if (!audio.paused && audio.src && !audio.src.startsWith('data:audio/wav')) {
+      audioUnlocked = true;
+      return;
+    }
+
+    try {
+      audio.muted = true;
+      audio.src = SILENT_WAV_DATA_URI;
+      const p = audio.play();
+      if (p && typeof p.then === 'function') {
+        p.then(() => {
+          audio.pause();
+          audio.currentTime = 0;
+          audio.muted = false;
+          audioUnlocked = true;
+        }).catch(() => {
+          audio.muted = false;
+        });
+      } else {
+        audio.muted = false;
+        audioUnlocked = true;
+      }
+    } catch (_) {
+      audio.muted = false;
     }
   }
 
@@ -49,20 +130,20 @@ const AudioEngine = (function() {
     if (!availableVoices.length) loadVoices();
     if (!availableVoices.length) return null;
 
-    const prefix = (langCode || 'en').split('-')[0].toLowerCase(); // e.g., 'ml', 'hi', 'ta', 'en'
-    
+    const prefix = (langCode || 'en').split('-')[0].toLowerCase();
+
     // 1. Direct match on full code (e.g., 'ta-IN', 'ml-IN', 'hi-IN')
     let match = availableVoices.find(v => (v.lang || '').toLowerCase() === langCode.toLowerCase());
     if (match) return { voice: match, isNative: true };
 
-    // 2. Precise prefix match on language tag (e.g. 'ta-IN' for prefix 'ta', never 'tat' or partial names)
+    // 2. Precise prefix match on language tag (e.g. 'ta-IN' for prefix 'ta')
     match = availableVoices.find(v => {
       const vl = (v.lang || '').toLowerCase();
       return vl === prefix || vl.startsWith(prefix + '-') || vl.startsWith(prefix + '_');
     });
     if (match) return { voice: match, isNative: true };
 
-    // 3. Match explicit full language name in voice name (e.g. 'Tamil', 'Malayalam', 'Hindi')
+    // 3. Match explicit full language name in voice name
     const langNames = {
       ta: ['tamil'],
       ml: ['malayalam'],
@@ -78,23 +159,21 @@ const AudioEngine = (function() {
       if (match) return { voice: match, isNative: true };
     }
 
-    // 4. Fallback to Indian English or English
+    // 4. Fallback to Indian English or English (marked strictly isNative: false!)
     const inEn = availableVoices.find(v => (v.lang || '').toLowerCase().includes('en-in') || (v.name || '').toLowerCase().includes('india'));
     if (inEn) return { voice: inEn, isNative: false };
 
-    // 5. Default voice
     return { voice: availableVoices[0], isNative: false };
   }
 
   /**
    * Check if native regional voice exists in system.
-   * Guardrail: Never match 2-letter codes like 'ta' as substrings in voice names (e.g. "United States"),
-   * which causes Windows to falsely claim it has a native Tamil voice.
+   * Guardrail: Never match 2-letter codes like 'ta' as substrings in voice names (e.g. "United States").
    */
   function hasNativeVoiceFor(langCode) {
     const voices = availableVoices.length ? availableVoices : loadVoices();
     const prefix = (langCode || 'en').split('-')[0].toLowerCase();
-    
+
     const langNames = {
       ta: ['tamil'],
       ml: ['malayalam'],
@@ -106,44 +185,58 @@ const AudioEngine = (function() {
     return voices.some(v => {
       const vLang = (v.lang || '').toLowerCase();
       const vName = (v.name || '').toLowerCase();
-      
-      const langMatch = vLang === prefix || 
-                        vLang.startsWith(prefix + '-') || 
+
+      const langMatch = vLang === prefix ||
+                        vLang.startsWith(prefix + '-') ||
                         vLang.startsWith(prefix + '_');
-      
+
       const nameMatch = keywords.some(k => vName.includes(k));
-      
       return langMatch || nameMatch;
     });
   }
 
   /**
-   * Splits a long text string into safe chunks for Google Translate TTS URL
-   * @param {string} text 
-   * @param {number} maxLen 
+   * Splits a long text string cleanly into <= maxLen chunks on sentence/punctuation/word boundaries
    */
-  function splitIntoTtsChunks(text, maxLen = 170) {
-    if (!text || text.length <= maxLen) return [text];
-    
-    // Split by punctuation (period, question mark, comma, semicolon, newline)
-    const rawSentences = text.split(/([.,?;\n]+)/);
-    const chunks = [];
-    let currentChunk = "";
+  function splitIntoTtsChunks(text, maxLen = 160) {
+    const clean = String(text || '').trim();
+    if (!clean) return [];
+    if (clean.length <= maxLen) return [clean];
 
-    for (let i = 0; i < rawSentences.length; i++) {
-      const part = rawSentences[i];
-      if ((currentChunk + part).length <= maxLen) {
-        currentChunk += part;
+    const rawParts = clean.split(/([.!?।,\n;]+)/);
+    const chunks = [];
+    let current = '';
+
+    for (let i = 0; i < rawParts.length; i++) {
+      const part = rawParts[i];
+      if (!part) continue;
+      if ((current + part).length <= maxLen) {
+        current += part;
       } else {
-        if (currentChunk.trim()) chunks.push(currentChunk.trim());
-        currentChunk = part;
+        if (current.trim()) chunks.push(current.trim());
+        if (part.length > maxLen) {
+          // Word-wrap long segment
+          const words = part.trim().split(/\s+/);
+          let line = '';
+          for (const w of words) {
+            if ((line + ' ' + w).trim().length <= maxLen) {
+              line = (line + ' ' + w).trim();
+            } else {
+              if (line) chunks.push(line);
+              line = w.length > maxLen ? w.slice(0, maxLen) : w;
+            }
+          }
+          current = line;
+        } else {
+          current = part;
+        }
       }
     }
-    if (currentChunk.trim()) {
-      chunks.push(currentChunk.trim());
+    if (current.trim()) {
+      chunks.push(current.trim());
     }
 
-    return chunks.length ? chunks : [text.slice(0, maxLen)];
+    return chunks.length ? chunks : [clean.slice(0, maxLen)];
   }
 
   /**
@@ -158,7 +251,7 @@ const AudioEngine = (function() {
       }
       if (!audioContext) return;
       if (audioContext.state === 'suspended') {
-        audioContext.resume();
+        audioContext.resume().catch(() => {});
       }
 
       const now = audioContext.currentTime;
@@ -168,7 +261,6 @@ const AudioEngine = (function() {
       gain.connect(audioContext.destination);
 
       if (type === 'start') {
-        // Soft rising chime
         osc.frequency.setValueAtTime(440, now);
         osc.frequency.exponentialRampToValueAtTime(880, now + 0.15);
         gain.gain.setValueAtTime(0.12, now);
@@ -176,15 +268,13 @@ const AudioEngine = (function() {
         osc.start(now);
         osc.stop(now + 0.25);
       } else if (type === 'success') {
-        // High double ding
-        osc.frequency.setValueAtTime(587.33, now); // D5
-        osc.frequency.setValueAtTime(880, now + 0.1); // A5
+        osc.frequency.setValueAtTime(587.33, now);
+        osc.frequency.setValueAtTime(880, now + 0.1);
         gain.gain.setValueAtTime(0.15, now);
         gain.gain.exponentialRampToValueAtTime(0.001, now + 0.35);
         osc.start(now);
         osc.stop(now + 0.35);
       } else if (type === 'alert') {
-        // Gentle caution tone
         osc.frequency.setValueAtTime(320, now);
         osc.frequency.linearRampToValueAtTime(240, now + 0.25);
         gain.gain.setValueAtTime(0.12, now);
@@ -192,47 +282,43 @@ const AudioEngine = (function() {
         osc.start(now);
         osc.stop(now + 0.3);
       } else {
-        // Default clean click/pop
         osc.frequency.setValueAtTime(600, now);
         gain.gain.setValueAtTime(0.08, now);
         gain.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
         osc.start(now);
         osc.stop(now + 0.1);
       }
-    } catch (e) {
-      // AudioContext might be blocked until user gesture
-    }
+    } catch (_) {}
   }
 
   /**
-   * Plays vernacular TTS using Audio() online fallback when Windows has no native voice
+   * Play TTS through same-origin /api/tts endpoint using single unlocked sharedAudio element
    */
-  function playAudioTtsFallback(fullText, ttsLang = 'ta', onStart, onEnd) {
-    stop();
-    const sessionId = ++activeAudioSessionId;
-    const chunks = splitIntoTtsChunks(fullText, 170);
+  function playSameOriginTts(fullText, ttsLang, onStart, onEnd) {
+    const audio = ensureSharedAudio();
+    if (!audio || (typeof window !== 'undefined' && window.location && window.location.protocol === 'file:')) {
+      handleAudioUnavailable(fullText, ttsLang, onStart, onEnd);
+      return;
+    }
+
+    const sessionId = activeAudioSessionId;
+    const chunks = splitIntoTtsChunks(fullText, 180);
     let chunkIndex = 0;
 
-    const langNameMap = {
-      ta: 'Tamil',
-      ml: 'Malayalam',
-      hi: 'Hindi'
-    };
-    const displayName = langNameMap[ttsLang] || ttsLang.toUpperCase();
-
     if (typeof window !== 'undefined' && typeof window.logInspectorEvent === 'function') {
-      window.logInspectorEvent("TTS_AUDIO_FALLBACK", `Google_${displayName}_TTS`, {
+      window.logInspectorEvent('TTS_PROXY_PLAY', 'SameOrigin_API_TTS', {
         language: ttsLang,
         chunks: chunks.length,
-        textPreview: fullText.slice(0, 65) + '...'
+        unlocked: audioUnlocked,
+        textPreview: fullText.slice(0, 60) + (fullText.length > 60 ? '...' : '')
       });
     }
 
     if (onStart) {
       onStart({
         text: fullText,
-        mode: `${ttsLang}_audio_tts_fallback`,
-        voice: `Google ${displayName} TTS (Online Fallback)`,
+        mode: `${ttsLang}_same_origin_tts`,
+        voice: `KFS Vaani Server TTS (${ttsLang})`,
         isNative: true
       });
     }
@@ -244,7 +330,8 @@ const AudioEngine = (function() {
       if (sessionId !== activeAudioSessionId) return;
 
       if (chunkIndex >= chunks.length) {
-        currentAudio = null;
+        audio.onended = null;
+        audio.onerror = null;
         if (onCaptionUpdateCallback) onCaptionUpdateCallback(fullText, false);
         if (onEnd) onEnd();
         if (onSpeechEndCallback) onSpeechEndCallback();
@@ -252,30 +339,30 @@ const AudioEngine = (function() {
       }
 
       const chunk = chunks[chunkIndex++];
-      const encoded = encodeURIComponent(chunk);
-      const ttsUrl = `https://translate.google.com/translate_tts?ie=UTF-8&tl=${ttsLang}&client=tw-ob&q=${encoded}`;
-      const audio = new Audio(ttsUrl);
-      currentAudio = audio;
+      const ttsUrl = `/api/tts?lang=${encodeURIComponent(ttsLang)}&q=${encodeURIComponent(chunk)}`;
 
       audio.onended = function() {
         if (sessionId !== activeAudioSessionId) return;
         playNextChunk();
       };
 
-      audio.onerror = function(err) {
+      audio.onerror = function() {
         if (sessionId !== activeAudioSessionId) return;
-        console.warn(`${displayName} Audio() TTS failed or offline, falling back to Web Speech / Captions:`, err);
-        currentAudio = null;
-        fallbackWebSpeechOrCaptions(fullText, `${ttsLang}-IN`, onStart, onEnd);
+        audio.onended = null;
+        audio.onerror = null;
+        handleAudioUnavailable(fullText, ttsLang, onStart, onEnd);
       };
 
+      audio.muted = false;
+      audio.src = ttsUrl;
+      audio.load();
       const playPromise = audio.play();
-      if (playPromise !== undefined) {
-        playPromise.catch(function(err) {
+      if (playPromise && typeof playPromise.catch === 'function') {
+        playPromise.catch(() => {
           if (sessionId !== activeAudioSessionId) return;
-          console.warn(`Audio play() blocked or offline for ${displayName}, falling back:`, err);
-          currentAudio = null;
-          fallbackWebSpeechOrCaptions(fullText, `${ttsLang}-IN`, onStart, onEnd);
+          audio.onended = null;
+          audio.onerror = null;
+          handleAudioUnavailable(fullText, ttsLang, onStart, onEnd);
         });
       }
     }
@@ -284,132 +371,165 @@ const AudioEngine = (function() {
   }
 
   /**
-   * Fallback to Web Speech or Visual Captions if offline
+   * Handle missing server TTS: ONLY use native OS Web Speech if a true native voice exists;
+   * NEVER pass non-Latin script (ml, ta, hi) to an English SAPI voice!
    */
-  function fallbackWebSpeechOrCaptions(text, langCode, onStart, onEnd) {
-    if (synth) {
-      const voiceInfo = findVoiceForLang(langCode) || findVoiceForLang('en-IN');
-      const utterance = new SpeechSynthesisUtterance(text);
-      currentUtterance = utterance;
-      utterance.lang = langCode;
-      if (voiceInfo && voiceInfo.voice) {
-        utterance.voice = voiceInfo.voice;
-      }
-      utterance.onstart = function() {
-        if (onStart) onStart({ text, mode: 'web_speech_fallback' });
-        if (onCaptionUpdateCallback) onCaptionUpdateCallback(text, true);
-      };
-      utterance.onend = function() {
+  function handleAudioUnavailable(fullText, langPrefix, onStart, onEnd) {
+    const langCode = `${langPrefix}-IN`;
+    const voiceInfo = synth ? findVoiceForLang(langCode) : null;
+
+    if (synth && voiceInfo && voiceInfo.isNative) {
+      speakWithChunkedWebSpeech(fullText, langCode, voiceInfo, onStart, onEnd);
+      return;
+    }
+
+    if (typeof window !== 'undefined' && typeof window.logInspectorEvent === 'function') {
+      window.logInspectorEvent('TTS_CAPTIONS_FALLBACK', 'CaptionsOnly', {
+        language: langPrefix,
+        reason: 'no_native_os_voice_and_proxy_unavailable'
+      });
+    }
+    if (onStart) {
+      onStart({ text: fullText, mode: 'captions_only', statusMessage: 'Audio unavailable — showing live captions' });
+    }
+    simulateCaptions(fullText, onEnd, 'Audio unavailable — showing live captions');
+  }
+
+  /**
+   * Desktop Chrome safe Web Speech playback:
+   * - Splits text into <= 160-char chunks so Chrome never freezes mid-sentence
+   * - Enforces 60ms delay after synth.cancel() before synth.speak()
+   */
+  function speakWithChunkedWebSpeech(text, langCode, voiceInfo, onStart, onEnd) {
+    const sessionId = activeAudioSessionId;
+    const chunks = splitIntoTtsChunks(text, 160);
+    let idx = 0;
+
+    if (onStart) {
+      onStart({
+        text,
+        mode: 'web_speech',
+        voice: voiceInfo && voiceInfo.voice ? voiceInfo.voice.name : 'default',
+        isNative: Boolean(voiceInfo && voiceInfo.isNative)
+      });
+    }
+    if (onCaptionUpdateCallback) {
+      onCaptionUpdateCallback(text, true);
+    }
+
+    function speakNext() {
+      if (sessionId !== activeAudioSessionId) return;
+      if (idx >= chunks.length) {
         currentUtterance = null;
         if (onCaptionUpdateCallback) onCaptionUpdateCallback(text, false);
         if (onEnd) onEnd();
         if (onSpeechEndCallback) onSpeechEndCallback();
+        return;
+      }
+
+      const chunk = chunks[idx++];
+      const utterance = new SpeechSynthesisUtterance(chunk);
+      currentUtterance = utterance;
+      utterance.lang = langCode;
+      utterance.rate = 0.95;
+      utterance.pitch = 1.0;
+
+      if (voiceInfo && voiceInfo.voice) {
+        utterance.voice = voiceInfo.voice;
+      }
+
+      utterance.onend = function() {
+        if (sessionId !== activeAudioSessionId) return;
+        speakNext();
       };
+
       utterance.onerror = function() {
+        if (sessionId !== activeAudioSessionId) return;
         currentUtterance = null;
-        simulateCaptions(text, onEnd);
+        const langPrefix = (langCode || 'en').split('-')[0].toLowerCase();
+        // If English Web Speech fails, show captions; never crash
+        if (langPrefix === 'en') {
+          simulateCaptions(text, onEnd, 'Audio unavailable — showing live captions');
+        } else {
+          playSameOriginTts(text, langPrefix, onStart, onEnd);
+        }
       };
+
       try {
         synth.speak(utterance);
-        return;
-      } catch (e) {
-        // Fall through to simulateCaptions
+      } catch (_) {
+        currentUtterance = null;
+        simulateCaptions(text, onEnd, 'Audio unavailable — showing live captions');
       }
     }
-    simulateCaptions(text, onEnd);
+
+    // Required 60ms Chrome SpeechSynthesis cancel -> speak cooldown
+    activeSpeakDelayTimer = setTimeout(() => {
+      activeSpeakDelayTimer = null;
+      if (sessionId === activeAudioSessionId) {
+        speakNext();
+      }
+    }, 60);
   }
 
   /**
-   * Speak a text string with live caption updates and voice fallback
-   * @param {string} text 
-   * @param {string} langCode 
-   * @param {Function} onStart 
-   * @param {Function} onEnd 
+   * Speak a text string with live caption updates and universal cross-browser fallback
    */
   function speak(text, langCode = 'en-IN', onStart = null, onEnd = null) {
     stop();
+    const sessionId = activeAudioSessionId;
+    const cleanText = String(text || '').trim();
+    if (!cleanText) return;
 
     if (isMuted) {
-      if (onStart) onStart({ text, mode: 'muted' });
-      simulateCaptions(text, onEnd);
+      if (onStart) onStart({ text: cleanText, mode: 'muted' });
+      simulateCaptions(cleanText, onEnd);
       return;
     }
 
     playTone('start');
 
-    // Special Guardrail for Tamil and Malayalam:
-    // When lang is 'ta' or 'ml', check speechSynthesis.getVoices() for a matching regional voice.
-    // If Windows/browser has no native voice installed, use the Audio() TTS fallback (tl=ta or tl=ml)
     const langPrefix = (langCode || 'en').split('-')[0].toLowerCase();
+    const voiceInfo = synth ? findVoiceForLang(langCode) : null;
     const hasNative = hasNativeVoiceFor(langPrefix);
 
-    if (!hasNative && (langPrefix === 'ta' || langPrefix === 'ml' || langPrefix === 'hi')) {
-      playAudioTtsFallback(text, langPrefix, onStart, onEnd);
+    // Non-English regional languages (ml, ta, hi): prefer native OS voice ONLY if genuinely native;
+    // otherwise ALWAYS route via same-origin /api/tts proxy!
+    if ((langPrefix === 'ml' || langPrefix === 'ta' || langPrefix === 'hi') && !hasNative) {
+      playSameOriginTts(cleanText, langPrefix, onStart, onEnd);
       return;
     }
 
-    if (!synth) {
-      console.warn("SpeechSynthesis not supported; falling back to visual captions.");
-      if (onStart) onStart({ text, mode: 'fallback_captions' });
-      simulateCaptions(text, onEnd);
+    // Even if synth reports a voice, double-check we never send non-Latin script to a non-native English voice
+    if (langPrefix !== 'en' && (!voiceInfo || !voiceInfo.isNative)) {
+      playSameOriginTts(cleanText, langPrefix, onStart, onEnd);
       return;
     }
 
-    const voiceInfo = findVoiceForLang(langCode);
-    const utterance = new SpeechSynthesisUtterance(text);
-    currentUtterance = utterance;
-
-    utterance.lang = langCode;
-    utterance.rate = 0.95; // Slightly slower for clear rural / shopkeeper comprehension
-    utterance.pitch = 1.0;
-
-    if (voiceInfo && voiceInfo.voice) {
-      utterance.voice = voiceInfo.voice;
+    if (!synth || !voiceInfo) {
+      // Missing browser synth (e.g. headless/browser without voices) -> try /api/tts even for English!
+      playSameOriginTts(cleanText, langPrefix, onStart, onEnd);
+      return;
     }
 
-    utterance.onstart = function() {
-      if (onStart) onStart({ text, mode: 'tts', voice: voiceInfo ? voiceInfo.voice.name : 'default', isNative: voiceInfo ? voiceInfo.isNative : false });
-      if (onCaptionUpdateCallback) onCaptionUpdateCallback(text, true);
-    };
-
-    utterance.onboundary = function(event) {
-      if (event.name === 'word' && onCaptionUpdateCallback) {
-        const charIndex = event.charIndex;
-        onCaptionUpdateCallback(text, true, charIndex);
-      }
-    };
-
-    utterance.onend = function() {
-      currentUtterance = null;
-      if (onCaptionUpdateCallback) onCaptionUpdateCallback(text, false);
-      if (onEnd) onEnd();
-      if (onSpeechEndCallback) onSpeechEndCallback();
-    };
-
-    utterance.onerror = function(err) {
-      console.warn("SpeechSynthesis error:", err);
-      currentUtterance = null;
-      simulateCaptions(text, onEnd);
-    };
-
-    try {
-      synth.speak(utterance);
-    } catch (e) {
-      console.warn("synth.speak failed:", e);
-      simulateCaptions(text, onEnd);
+    if (sessionId === activeAudioSessionId) {
+      speakWithChunkedWebSpeech(cleanText, langCode, voiceInfo, onStart, onEnd);
     }
   }
 
   /**
-   * Simulates visual caption reading pacing when TTS is muted or unsupported
+   * Simulates visual caption reading pacing when TTS is muted or unavailable
    */
-  function simulateCaptions(text, onEnd) {
-    if (onCaptionUpdateCallback) onCaptionUpdateCallback(text, true);
+  function simulateCaptions(text, onEnd, statusMessage = null) {
+    const sessionId = activeAudioSessionId;
+    if (onCaptionUpdateCallback) onCaptionUpdateCallback(text, true, statusMessage);
     const words = (text || '').split(/\s+/);
     const duration = Math.min(5000, Math.max(1500, words.length * 280));
-    
-    setTimeout(() => {
-      if (onCaptionUpdateCallback) onCaptionUpdateCallback(text, false);
+
+    captionTimerId = setTimeout(() => {
+      captionTimerId = null;
+      if (sessionId !== activeAudioSessionId) return;
+      if (onCaptionUpdateCallback) onCaptionUpdateCallback(text, false, statusMessage);
       if (onEnd) onEnd();
       if (onSpeechEndCallback) onSpeechEndCallback();
     }, duration);
@@ -417,15 +537,29 @@ const AudioEngine = (function() {
 
   function stop() {
     activeAudioSessionId++;
-    if (currentAudio) {
-      try {
-        currentAudio.pause();
-        currentAudio.currentTime = 0;
-      } catch (e) {}
-      currentAudio = null;
+
+    if (activeSpeakDelayTimer) {
+      clearTimeout(activeSpeakDelayTimer);
+      activeSpeakDelayTimer = null;
     }
-    if (synth && synth.speaking) {
-      synth.cancel();
+    if (captionTimerId) {
+      clearTimeout(captionTimerId);
+      captionTimerId = null;
+    }
+
+    if (sharedAudio) {
+      sharedAudio.onended = null;
+      sharedAudio.onerror = null;
+      try {
+        sharedAudio.pause();
+        sharedAudio.currentTime = 0;
+      } catch (_) {}
+    }
+
+    if (synth && (synth.speaking || synth.pending)) {
+      try {
+        synth.cancel();
+      } catch (_) {}
     }
     currentUtterance = null;
   }
@@ -457,12 +591,14 @@ const AudioEngine = (function() {
       hasNativeHindiVoice: hasNativeVoiceFor('hi'),
       installedLanguages: Array.from(new Set(voices.map(v => v.lang))),
       audioContextState: audioContext ? audioContext.state : 'uninitialized',
+      sharedAudioUnlocked: audioUnlocked,
       isMuted: isMuted
     };
   }
 
   return {
     init: init,
+    unlock: unlock,
     speak: speak,
     stop: stop,
     playTone: playTone,
@@ -472,6 +608,7 @@ const AudioEngine = (function() {
     setSpeechEndCallback: setSpeechEndCallback,
     findVoiceForLang: findVoiceForLang,
     hasNativeVoiceFor: hasNativeVoiceFor,
+    splitIntoTtsChunks: splitIntoTtsChunks,
     getDiagnostics: getDiagnostics
   };
 })();

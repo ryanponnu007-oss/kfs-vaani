@@ -132,10 +132,10 @@
     AudioEngine.init();
     VoiceInputEngine.init();
 
-    AudioEngine.setCaptionCallback(function(text, isSpeaking) {
+    AudioEngine.setCaptionCallback(function(text, isSpeaking, statusMessage) {
       state.audioPlaying = isSpeaking;
       state.liveCaptionText = text;
-      updateLiveCaptionUI(text, isSpeaking);
+      updateLiveCaptionUI(text, isSpeaking, statusMessage);
     });
 
     const kfs = activeKfs();
@@ -195,7 +195,7 @@
     }
   }
 
-  function updateLiveCaptionUI(text, isSpeaking) {
+  function updateLiveCaptionUI(text, isSpeaking, statusMessage) {
     const captionEl = document.getElementById('live-caption-text');
     const waveEl = document.getElementById('live-audio-wave');
     const badgeEl = document.getElementById('audio-status-badge');
@@ -207,9 +207,52 @@
       waveEl.classList.toggle('active', isSpeaking);
     }
     if (badgeEl) {
-      badgeEl.textContent = isSpeaking ? (t().s2_audio_playing || 'Speaking...') : (t().s2_audio_ended || 'Ready');
+      if (statusMessage) {
+        badgeEl.textContent = statusMessage;
+      } else {
+        badgeEl.textContent = isSpeaking ? (t().s2_audio_playing || 'Speaking...') : (t().s2_audio_ended || 'Ready');
+      }
       badgeEl.className = 'status-pill ' + (isSpeaking ? 'active' : 'idle');
     }
+  }
+
+  function renderSecureContextBanner() {
+    if (typeof window === 'undefined' || window.isSecureContext !== false) return '';
+    return `
+      <div class="secure-context-banner" id="secure-context-banner">
+        <i class="fa-solid fa-lock-open"></i>
+        <div>
+          <strong>LAN HTTP Mode Detected (Insecure Context):</strong> Mobile browser microphones require <code>https://</code> or <code>http://localhost</code>. Audio playback, typed input, and sample question chips work normally.
+        </div>
+      </div>
+    `;
+  }
+
+  async function copyTextToClipboard(text) {
+    if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch (_) {}
+    }
+    if (typeof document !== 'undefined') {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.top = '-9999px';
+        ta.style.left = '-9999px';
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        ta.setSelectionRange(0, text.length);
+        const ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+        if (ok) return true;
+      } catch (_) {}
+    }
+    return false;
   }
 
   function goToScreen(screenNumber) {
@@ -299,6 +342,8 @@
           <span class="badge badge-warning"><i class="fa-solid fa-flask"></i> ${cur.sample_data_badge || 'Sample Demo Data'}</span>
         </div>
 
+        ${renderSecureContextBanner()}
+
         <h1 class="screen-title">${cur.s1_title}</h1>
         <p class="screen-subtitle">${cur.s1_subtitle}</p>
 
@@ -385,6 +430,7 @@
 
     container.querySelectorAll('.lang-card').forEach(card => {
       card.addEventListener('click', () => {
+        if (typeof AudioEngine.unlock === 'function') AudioEngine.unlock();
         const chosen = card.getAttribute('data-lang');
         state.selectedLang = chosen;
         AudioEngine.playTone('click');
@@ -398,6 +444,7 @@
     const startBtn = container.querySelector('#start-btn');
     if (consentCheck) {
       consentCheck.addEventListener('change', (e) => {
+        if (typeof AudioEngine.unlock === 'function') AudioEngine.unlock();
         state.consentGiven = e.target.checked;
         state.consentTimestamp = state.consentGiven ? new Date().toISOString() : null;
         if (startBtn) startBtn.disabled = !state.consentGiven;
@@ -415,6 +462,7 @@
     if (startBtn) {
       startBtn.addEventListener('click', () => {
         if (!state.consentGiven) return;
+        if (typeof AudioEngine.unlock === 'function') AudioEngine.unlock();
         AudioEngine.playTone('start');
         logInspectorEvent('FLOW_TRANSITION', 'ScreenRouter', { from: 1, to: 2 });
         goToScreen(2);
@@ -692,6 +740,8 @@
           <i class="fa-solid fa-shield-halved"></i> Deterministic Rule Mode (0 API Keys)
         </div>
 
+        ${renderSecureContextBanner()}
+
         <!-- Big Hold-to-Speak / Tap-to-Speak Mic Button + Editable Text Fallback -->
         <div class="voice-input-station">
           <button type="button" id="mic-speak-btn" class="mic-sphere-btn">
@@ -790,14 +840,29 @@
           }
         },
         function onStateChange(status, err) {
-          if (status === 'stopped') {
+          if (status === 'listening') {
+            isRecording = true;
+            micBtn.classList.add('recording');
+            micStatus.textContent = (err && err.mode === 'media_recorder')
+              ? 'Recording audio... tap mic to send'
+              : cur.listening_label;
+          } else if (status === 'transcribing') {
+            isRecording = false;
+            micBtn.classList.remove('recording');
+            micStatus.textContent = 'Transcribing your voice...';
+          } else if (status === 'stopped') {
             isRecording = false;
             micBtn.classList.remove('recording');
             micStatus.textContent = cur.tap_to_speak;
-          } else if (status === 'unsupported' || status === 'error') {
+          } else if (status === 'needs_text_input' || status === 'permission_denied' || status === 'unsupported' || status === 'error') {
             isRecording = false;
             micBtn.classList.remove('recording');
-            micStatus.textContent = 'Mic unavailable. Type above or tap question chips below.';
+            micStatus.textContent = status === 'permission_denied'
+              ? 'Mic permission blocked. Please type your question below or tap a chip.'
+              : 'Type your question below or tap a sample chip (server STT requires API key).';
+            if (textInput) {
+              textInput.focus();
+            }
             logInspectorEvent('VOICE_INPUT_FALLBACK', 'VoiceInputEngine', { status, err });
           }
         }
@@ -1339,14 +1404,29 @@
               VoiceInputEngine.stop();
             }
           },
-          function(status) {
-            if (status === 'stopped' || status === 'unsupported' || status === 'error') {
+          function(status, detail) {
+            if (status === 'listening') {
+              s4Recording = true;
+              s4VoiceBtn.classList.add('recording');
+            } else if (status === 'transcribing') {
               s4Recording = false;
               s4VoiceBtn.classList.remove('recording');
-              if (status !== 'stopped' && s4TranscriptEl) {
+              if (s4TranscriptEl) {
                 s4TranscriptEl.classList.add('visible');
-                s4TranscriptEl.textContent = 'Mic unavailable here — type the spoken amount or tap an option below.';
+                s4TranscriptEl.textContent = 'Transcribing voice answer...';
               }
+            } else if (status === 'stopped') {
+              s4Recording = false;
+              s4VoiceBtn.classList.remove('recording');
+            } else if (status === 'needs_text_input' || status === 'permission_denied' || status === 'unsupported' || status === 'error') {
+              s4Recording = false;
+              s4VoiceBtn.classList.remove('recording');
+              if (s4TranscriptEl) {
+                s4TranscriptEl.classList.add('visible');
+                s4TranscriptEl.textContent = 'Voice transcription unavailable here — type the spoken amount below or tap an option.';
+              }
+              if (s4TeachbackInput) s4TeachbackInput.focus();
+              logInspectorEvent('SCENARIO_MIC_FALLBACK', 'VoiceInputEngine', { status, detail });
             }
           }
         );
@@ -1605,16 +1685,27 @@
 
     const copyBtn = container.querySelector('#copy-json-btn');
     if (copyBtn) {
-      copyBtn.addEventListener('click', () => {
-        navigator.clipboard.writeText(JSON.stringify(finalRecord, null, 2))
-          .then(() => {
-            copyBtn.innerHTML = '<i class="fa-solid fa-check"></i> Copied!';
-            AudioEngine.playTone('success');
-            setTimeout(() => {
-              copyBtn.innerHTML = '<i class="fa-regular fa-copy"></i> Copy JSON';
-            }, 2000);
-          })
-          .catch(() => alert('Copied to clipboard.'));
+      copyBtn.addEventListener('click', async () => {
+        const jsonPayload = JSON.stringify(finalRecord, null, 2);
+        const copied = await copyTextToClipboard(jsonPayload);
+        if (copied) {
+          copyBtn.innerHTML = '<i class="fa-solid fa-check"></i> Copied!';
+          AudioEngine.playTone('success');
+          setTimeout(() => {
+            copyBtn.innerHTML = `<i class="fa-regular fa-copy"></i> ${cur.copy_json_btn || 'Copy JSON'}`;
+          }, 2000);
+        } else {
+          AudioEngine.playTone('alert');
+          const codeBox = container.querySelector('#final-record-json-code');
+          if (codeBox && window.getSelection) {
+            const range = document.createRange();
+            range.selectNodeContents(codeBox);
+            const sel = window.getSelection();
+            sel.removeAllRanges();
+            sel.addRange(range);
+          }
+          alert('Browser blocked automatic clipboard access. The JSON payload above has been selected for manual copy.');
+        }
       });
     }
 
@@ -1883,12 +1974,16 @@
               <span class="diag-val font-bold ${diag.speechSynthesisSupported ? 'text-success' : 'text-danger'}">${diag.speechSynthesisSupported}</span>
             </div>
             <div class="diag-item">
-              <span class="diag-label">SpeechRecognition Supported:</span>
-              <span class="diag-val font-bold ${recDiag.isSupported ? 'text-success' : 'text-danger'}">${recDiag.isSupported}</span>
+              <span class="diag-label">Shared Audio Unlocked:</span>
+              <span class="diag-val font-bold ${diag.sharedAudioUnlocked ? 'text-success' : 'text-warning'}">${diag.sharedAudioUnlocked}</span>
             </div>
             <div class="diag-item">
-              <span class="diag-label">Mute Audio:</span>
-              <span class="diag-val font-bold">${diag.isMuted ? 'Muted' : 'Unmuted'}</span>
+              <span class="diag-label">SpeechRecognition / MediaRecorder:</span>
+              <span class="diag-val font-bold ${recDiag.isSupported ? 'text-success' : 'text-danger'}">${recDiag.speechRecAvailable} / ${recDiag.mediaRecorderAvailable}</span>
+            </div>
+            <div class="diag-item">
+              <span class="diag-label">Mute Audio / Secure Context:</span>
+              <span class="diag-val font-bold">${diag.isMuted ? 'Muted' : 'Unmuted'} / ${recDiag.isSecureContext}</span>
             </div>
           </div>
           <div class="mt-2 text-xs text-muted">

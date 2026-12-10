@@ -10,7 +10,7 @@ const crypto = require('node:crypto');
 const kfsData = require('../kfs-data.js');
 const QAEngine = require('../qa-engine.js');
 const appModule = require('../app.js');
-const { createApp } = require('../server.js');
+const { createApp, validateAgentNumbers } = require('../server.js');
 
 // =========================================================================
 // 1. Original Screen 3 Intents (Preservation / Non-Regression)
@@ -364,4 +364,154 @@ test('RBI Compliance: IRR APR (~30.78%), mismatch warning, metadata, baselines, 
   assert.equal(hiddenRes.handler, 'APPROVED_FAQ_LOOKUP');
   assert.equal(hiddenRes.matched_intent, 'hidden_fees_inquiry');
   assert.match(hiddenRes.display_text, /no fee outside the Key Facts Statement can be charged/i);
+});
+
+// =========================================================================
+// 8. Universal Audio/Mic Pipeline: /api/tts, /api/transcribe & Numeric Guard
+// =========================================================================
+test('Server /api/tts validates inputs & serves LRU cache; /api/transcribe falls back cleanly; /api/agent rejects hallucinated numbers', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kfs-vaani-universal-'));
+  let ttsUpstreamCalls = 0;
+
+  // Test 8A: Zero-key mode + mocked TTS fetcher
+  const appZeroKey = createApp({
+    dataDir: tmpDir,
+    isGeminiConfigured: () => false,
+    isSarvamConfigured: () => false,
+    ttsFetcher: async (lang, q) => {
+      ttsUpstreamCalls++;
+      return { buffer: Buffer.from(`MP3-${lang}-${q}`), contentType: 'audio/mpeg', provider: 'mock' };
+    }
+  });
+
+  const srv1 = await new Promise(resolve => {
+    const s = appZeroKey.listen(0, '127.0.0.1', () => resolve(s));
+  });
+
+  try {
+    const base = `http://127.0.0.1:${srv1.address().port}`;
+
+    // /api/tts validation errors
+    const badLang = await fetch(`${base}/api/tts?lang=xx&q=hello`);
+    assert.equal(badLang.status, 400);
+
+    const missingQ = await fetch(`${base}/api/tts?lang=ml`);
+    assert.equal(missingQ.status, 400);
+
+    const tooLong = await fetch(`${base}/api/tts?lang=en&q=${'a'.repeat(221)}`);
+    assert.equal(tooLong.status, 400);
+
+    // /api/tts valid + LRU cache HIT on repeat
+    const ttsMiss = await fetch(`${base}/api/tts?lang=ml&q=${encodeURIComponent('നമസ്കാരം')}`);
+    assert.equal(ttsMiss.status, 200);
+    assert.equal(ttsMiss.headers.get('x-tts-cache'), 'MISS');
+    assert.match(ttsMiss.headers.get('content-type'), /audio\/mpeg/);
+    assert.equal(ttsUpstreamCalls, 1);
+
+    const ttsHit = await fetch(`${base}/api/tts?lang=ml&q=${encodeURIComponent('നമസ്കാരം')}`);
+    assert.equal(ttsHit.status, 200);
+    assert.equal(ttsHit.headers.get('x-tts-cache'), 'HIT');
+    assert.equal(ttsUpstreamCalls, 1); // Did not call upstream again!
+
+    // /api/transcribe zero-key graceful fallback
+    const trRes = await fetch(`${base}/api/transcribe?lang=ml`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'audio/webm' },
+      body: Buffer.from([1, 2, 3, 4])
+    });
+    assert.equal(trRes.status, 200);
+    const trJson = await trRes.json();
+    assert.equal(trJson.ok, false);
+    assert.equal(trJson.mode, 'deterministic_only');
+    assert.equal(trJson.fallback, 'text_input');
+  } finally {
+    srv1.close();
+  }
+
+  // Test 8B: Numeric Hallucination Guard on /api/agent
+  const summary = kfsData.calculateLoanSummary(kfsData.LENDER_KFS_DATA);
+  const directGuardReject = validateAgentNumbers(
+    { headline: 'Special Deal', display_text: 'Your late fee is reduced to ₹999 at 9.5% interest.' },
+    kfsData.LENDER_KFS_DATA,
+    summary,
+    { '3_days': '3 days × ₹150 = ₹450' }
+  );
+  assert.equal(directGuardReject.valid, false);
+  assert.ok(directGuardReject.unverified.includes(999));
+  assert.ok(directGuardReject.unverified.includes(9.5));
+
+  let returnHallucination = true;
+  const appMockAi = createApp({
+    dataDir: tmpDir,
+    isGeminiConfigured: () => true,
+    isSarvamConfigured: () => false,
+    agentCaller: async ({ query }) => {
+      if (returnHallucination) {
+        return {
+          handler: 'HYBRID_AI_FACT_FENCED_AGENT',
+          matched_intent: 'conversational_kfs_qa',
+          is_escalation: false,
+          raw_query: query,
+          headline: 'Payment Date Info',
+          display_text: 'You can pay on the 25th for a special ₹999 fee instead of ₹4,600.',
+          spoken_text: 'Special 999 rupee fee.',
+          badge: 'AI',
+          icon: 'fa-robot',
+          source: 'gemini_hybrid_ai',
+          ai_used: true
+        };
+      }
+      return {
+        handler: 'HYBRID_AI_ESCALATION',
+        matched_intent: 'out_of_policy_human_handoff',
+        is_escalation: true,
+        raw_query: query,
+        headline: 'EMI Date Change Request',
+        display_text: 'Your verified first EMI of ₹4,600 is due on 05-Jan-2027. A Human Loan Officer will call you about changing the due date.',
+        spoken_text: 'Your EMI is four thousand six hundred rupees on 05 January 2027.',
+        badge: 'AI',
+        icon: 'fa-user-tie',
+        source: 'gemini_hybrid_ai',
+        ai_used: true
+      };
+    }
+  });
+
+  const srv2 = await new Promise(resolve => {
+    const s = appMockAi.listen(0, '127.0.0.1', () => resolve(s));
+  });
+
+  try {
+    const base2 = `http://127.0.0.1:${srv2.address().port}`;
+
+    // Hallucinated numbers -> rejected and safely escalated
+    const badAiRes = await fetch(`${base2}/api/agent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query: 'Can I pay on the 10th instead of the 5th?', lang: 'en' })
+    });
+    assert.equal(badAiRes.status, 200);
+    const badJson = await badAiRes.json();
+    assert.equal(badJson.source, 'numeric_guard_fallback');
+    assert.equal(badJson.ai_used, false);
+    assert.equal(badJson.hallucination_guard_triggered, true);
+    assert.equal(badJson.handler, 'OUT_OF_SCOPE_ESCALATION');
+    assert.ok(badJson.rejected_numbers.includes(999));
+
+    // Verified KFS numbers -> accepted
+    returnHallucination = false;
+    const goodAiRes = await fetch(`${base2}/api/agent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query: 'Can I pay on the 10th instead of the 5th?', lang: 'en' })
+    });
+    assert.equal(goodAiRes.status, 200);
+    const goodJson = await goodAiRes.json();
+    assert.equal(goodJson.source, 'gemini_hybrid_ai');
+    assert.equal(goodJson.ai_used, true);
+    assert.equal(goodJson.hallucination_guard_triggered, false);
+  } finally {
+    srv2.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
