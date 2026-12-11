@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>KFS Vaani — Investor Pitch Deck (Embedded B2B Model C)</title>
+  <style>
+    :root {
+      --navy: #0f172a;
+      --blue: #1e3a8a;
+      --sky: #38bdf8;
+      --green: #047857;
+      --amber: #b45309;
+      --slate: #475569;
+      --bg: #f8fafc;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--navy);
+      color: #0f172a;
+      line-height: 1.5;
+    }
+    .toolbar {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      background: rgba(15, 23, 42, 0.95);
+      color: #f8fafc;
+      padding: 10px 20px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      border-bottom: 1px solid #334155;
+      font-size: 13px;
+    }
+    .toolbar button {
+      background: #2563eb;
+      color: #ffffff;
+      border: none;
+      padding: 7px 14px;
+      border-radius: 8px;
+      font-weight: 700;
+      cursor: pointer;
+      margin-left: 8px;
+    }
+    .deck {
+      max-width: 960px;
+      margin: 24px auto;
+      padding: 0 16px 40px;
+      display: flex;
+      flex-direction: column;
+      gap: 24px;
+    }
+    .slide {
+      background: #ffffff;
+      border-radius: 16px;
+      padding: 36px 40px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.3);
+      min-height: 460px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      border-top: 6px solid var(--blue);
+      page-break-after: always;
+    }
+    .slide-num {
+      font-size: 11px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--blue);
+      margin-bottom: 8px;
+    }
+    h1, h2 { font-size: 28px; color: var(--navy); line-height: 1.2; margin-bottom: 14px; }
+    h1 { font-size: 36px; }
+    .subtitle { font-size: 16px; color: var(--slate); margin-bottom: 20px; }
+    .grid-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; margin-top: 10px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin-top: 10px; }
+    .card {
+      background: var(--bg);
+      border: 1px solid #cbd5e1;
+      border-radius: 12px;
+      padding: 16px;
+    }
+    .card strong { display: block; font-size: 15px; color: var(--blue); margin-bottom: 6px; }
+    .metric { font-size: 24px; font-weight: 900; color: var(--green); }
+    ul { padding-left: 20px; display: flex; flex-direction: column; gap: 8px; font-size: 15px; color: #1e293b; }
+    .footer-note {
+      margin-top: 20px;
+      padding-top: 12px;
+      border-top: 1px solid #e2e8f0;
+      font-size: 12px;
+      color: var(--slate);
+      display: flex;
+      justify-content: space-between;
+    }
+    table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 14px; }
+    th, td { border: 1px solid #cbd5e1; padding: 10px; text-align: left; }
+    th { background: #eff6ff; color: var(--blue); }
+    @media print {
+      body { background: #ffffff; }
+      .toolbar { display: none; }
+      .deck { margin: 0; padding: 0; gap: 0; max-width: 100%; }
+      .slide { box-shadow: none; border-radius: 0; min-height: 100vh; }
+    }
+    @media (max-width: 720px) {
+      .grid-2, .grid-3 { grid-template-columns: 1fr; }
+      .slide { padding: 24px 20px; }
+      h1 { font-size: 26px; }
+      h2 { font-size: 22px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="toolbar">
+    <div><strong>KFS Vaani</strong> — Embedded B2B RBI Compliance &amp; Vernacular Voice Consent (10 Slides)</div>
+    <div>
+      <button type="button" onclick="window.print()">Print / Save PDF</button>
+    </div>
+  </div>
+
+  <main class="deck">
+    <!-- Slide 1 -->
+    <section class="slide">
+      <div>
+        <div class="slide-num">Slide 01 · Executive Summary</div>
+        <h1>KFS Vaani</h1>
+        <p class="subtitle">RBI Compliance-as-Code &amp; Pre-Disbursal Vernacular Voice Consent Infrastructure for NBFCs &amp; Banks</p>
+        <div class="grid-3">
+          <div class="card"><strong>Languages</strong><div class="metric">ml · hi · ta · en</div>Explains KFS terms before Aadhaar e-Sign without blocking disbursal.</div>
+          <div class="card"><strong>Zero Hallucination</strong><div class="metric">100% Deterministic</div>Rule-based math + IRR APR + DPDP PII redaction sandwich.</div>
+          <div class="card"><strong>Business Model</strong><div class="metric">Model C B2B</div>₹0 consumer CAC · 0% DLG credit risk · ~80% gross margin.</div>
+        </div>
+      </div>
+      <div class="footer-note"><span>KFS Vaani · Pre-Seed Deck</span><span>Live: kfs-vaani-production.up.railway.app</span></div>
+    </section>
+
+    <!-- Slide 2 -->
+    <section class="slide">
+      <div>
+        <div class="slide-num">Slide 02 · The Problem</div>
+        <h2>Digital Lending Has a Pseudo-Consent &amp; Audit Gap</h2>
+        <ul>
+          <li><strong>Unread English KFS PDFs:</strong> Tier-2/3 borrowers tap "I Agree" without grasping net cash after fees, true IRR APR, or daily penal charges.</li>
+          <li><strong>Ombudsman &amp; Mis-Selling Disputes:</strong> Lenders struggle to prove verbal comprehension when borrowers dispute upfront deductions or delayed penalties.</li>
+          <li><strong>Expensive Manual Tele-Calling:</strong> Outbound vernacular verification centers cost ~₹85/loan and cannot scale across regional spikes.</li>
+          <li><strong>Hidden IRR &amp; Regulatory Risk:</strong> Printed flat rates often understate true RBI all-inclusive APR (e.g. 18.5% nominal vs 30.78% true IRR).</li>
+        </ul>
+      </div>
+      <div class="footer-note"><span>RBI KFS Circular Apr 15, 2024</span><span>RBI Digital Lending Directions, 2025</span></div>
+    </section>
+
+    <!-- Slide 3 -->
+    <section class="slide">
+      <div>
+        <div class="slide-num">Slide 03 · Our Solution</div>
+        <h2>Deterministic Voice + Screen Companion Before e-Sign</h2>
+        <div class="grid-2">
+          <div class="card"><strong>1. Spoken + Visual Parity</strong>Speaks KFS figures in native words while showing large high-contrast rupee cards &amp; QR take-home receipts.</div>
+          <div class="card"><strong>2. 1-Sentence Spoken Teach-Back</strong>Evaluates free-form borrower summaries across cash-in-bank, monthly EMI, and daily late fee—re-explaining only misses.</div>
+          <div class="card"><strong>3. Non-Blocking Safety + Anti-Coercion</strong>Flags 2-miss confusion or bribery/coercion into <code>HOLD_FOR_HUMAN_AGENT</code> + GRO alert cleanly.</div>
+          <div class="card"><strong>4. Cryptographic Evidence</strong>Generates tamper-evident SHA-256 receipts, persisted audit trails, and scannable borrower QR receipts.</div>
+        </div>
+      </div>
+      <div class="footer-note"><span>Supplements written KFS &amp; e-Sign</span><span>Malayalam · Hindi · Tamil · English</span></div>
+    </section>
+
+    <!-- Slide 4 -->
+    <section class="slide">
+      <div>
+        <div class="slide-num">Slide 04 · Technical Moat</div>
+        <h2>Why We Beat Simple Hindi-Only Teach-Back Clones</h2>
+        <ul>
+          <li><strong>12-Point RBI Compliance Firewall:</strong> Automated audit across RBI/2024-25/18, DLD 2025, RBI/2023-24/53, MFI 2022 (50% FOIR &amp; ₹3L cap), and DPDP 2025.</li>
+          <li><strong>Real KFS Photo/PDF Scanner:</strong> Extracts contract parameters into strict deterministic schemas (with zero PII leakage) and scores compliance immediately.</li>
+          <li><strong>DPDP 2025 PII Redaction Layer:</strong> Strips <code>borrower_name</code>, <code>borrower_phone</code>, and <code>disbursal_bank_account</code> before any external Gemini LLM call.</li>
+          <li><strong>Deterministic Sandwich:</strong> Rule engine executes first (₹0 LLM cost); external AI replies pass a Numeric Hallucination Guard before reaching users.</li>
+        </ul>
+      </div>
+      <div class="footer-note"><span>Sarvam AI + Gemini Hybrid</span><span>Zero-Key Local Fallback</span></div>
+    </section>
+
+    <!-- Slide 5 -->
+    <section class="slide">
+      <div>
+        <div class="slide-num">Slide 05 · Architecture &amp; Reliability</div>
+        <h2>Built for Low-End Android &amp; Telephony Fallback</h2>
+        <div class="grid-2">
+          <div class="card"><strong>Cross-Device Audio Proxy</strong>Same-origin <code>/api/tts</code> with HTTP Range (206) support &amp; in-memory LRU cache avoids mobile silent OS TTS stubs.</div>
+          <div class="card"><strong>Universal Mic Fallback</strong>Web Speech API + <code>MediaRecorder</code> -> <code>/api/transcribe</code> (Sarvam Saarika / Gemini) + editable text &amp; sample chips.</div>
+          <div class="card"><strong>PSTN Telephony Webhooks</strong>Built-in Twilio TwiML endpoints (<code>/api/voice-call/start</code> &amp; <code>/turn</code>) extend the exact deterministic engine to voice calls.</div>
+          <div class="card"><strong>Continuous Verification</strong>Node unit/eval test suite + headless Playwright Desktop/Mobile E2E CI pipeline on every push to <code>main</code>.</div>
+        </div>
+      </div>
+      <div class="footer-note"><span>Node 20 · Express · Docker</span><span>India ap-south-1 Ready</span></div>
+    </section>
+
+    <!-- Slide 6 -->
+    <section class="slide">
+      <div>
+        <div class="slide-num">Slide 06 · Regulatory Tailwinds</div>
+        <h2>Compliance-as-Code Mapped Directly to RBI Circulars</h2>
+        <table>
+          <thead><tr><th>Regulation</th><th>KFS Vaani Control</th></tr></thead>
+          <tbody>
+            <tr><td>RBI/2024-25/18 (KFS Circular)</td><td>Unique Proposal ID, >=3 working-day validity, all-inclusive IRR APR mismatch detector</td></tr>
+            <tr><td>Digital Lending Directions, 2025</td><td>Cooling-off payoff calculator, direct RE bank flow &amp; CIMS DLA verification, 30-day RB-IOS SLA</td></tr>
+            <tr><td>RBI/2023-24/53 (Penal Charges)</td><td>Non-capitalized per-day penal math + explicit borrower teach-back check</td></tr>
+            <tr><td>MFI Directions, 2022</td><td>Real-time 50% FOIR debt-burden alert &amp; ₹3L annual household income check</td></tr>
+            <tr><td>DPDP Rules, 2025</td><td>Automated PII redaction before external LLMs, revocable consent, anti-snooping FAQs</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="footer-note"><span>Enterprise Audit Readiness</span><span>Tamper-Free SHA-256 Receipts</span></div>
+    </section>
+
+    <!-- Slide 7 -->
+    <section class="slide">
+      <div>
+        <div class="slide-num">Slide 07 · Business Model (Model C)</div>
+        <h2>Embedded B2B SaaS + Per-Session Infrastructure</h2>
+        <div class="grid-3">
+          <div class="card"><strong>Consumer CAC</strong><div class="metric">₹0</div>Embedded directly inside lender KFS / e-Sign SDK &amp; telephony flows.</div>
+          <div class="card"><strong>DLG Credit Risk</strong><div class="metric">0%</div>Pure compliance &amp; voice infrastructure SaaS—no balance-sheet risk.</div>
+          <div class="card"><strong>Gross Margin</strong><div class="metric">~80%+</div>Deterministic-first + cached TTS keeps COGS ~₹2.00/session.</div>
+        </div>
+        <ul style="margin-top:16px;">
+          <li><strong>Platform Subscription:</strong> ₹50,000 / month per Regulated Entity (NBFC / Bank / LSP integration).</li>
+          <li><strong>Session Fee:</strong> ₹15 / KFS verification session (Enterprise volume tier down to ₹10 / session).</li>
+        </ul>
+      </div>
+      <div class="footer-note"><span>Model C: Embedded B2B</span><span>No Vanity Consumer Metrics</span></div>
+    </section>
+
+    <!-- Slide 8 -->
+    <section class="slide">
+      <div>
+        <div class="slide-num">Slide 08 · Mid-Size NBFC Unit Economics</div>
+        <h2>Realistic ROI for a 3,500-Loans/Month NBFC</h2>
+        <table>
+          <thead><tr><th>Metric</th><th>Manual Tele-Calling</th><th>KFS Vaani (Model C)</th></tr></thead>
+          <tbody>
+            <tr><td>Monthly Volume</td><td>3,500 loans / mo</td><td>3,500 sessions / mo</td></tr>
+            <tr><td>Pricing / Cost Basis</td><td>~₹85 / loan manual call</td><td>₹50,000 SaaS + ₹15/session</td></tr>
+            <tr><td>Total Monthly NBFC Spend</td><td>₹2,97,500 / mo</td><td>₹1,02,500 / mo</td></tr>
+            <tr><td>Net Lender OPEX Saved</td><td>Baseline</td><td><strong>₹1,95,000 / mo (~65.5% total savings; ₹70–₹75/loan variable)</strong></td></tr>
+            <tr><td>KFS Vaani Variable COGS</td><td>—</td><td>~₹2.00 / session (~₹7,000 / mo) -> ~₹95,500 gross profit</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="footer-note"><span>Plus lower FPD &amp; RBI 14448 escalations</span><span>Human agents handle only flagged holds</span></div>
+    </section>
+
+    <!-- Slide 9 -->
+    <section class="slide">
+      <div>
+        <div class="slide-num">Slide 09 · Go-To-Market &amp; ARR Path</div>
+        <h2>Grounded Expansion: KFS Onboarding -> RBI Voice Collections</h2>
+        <div class="grid-3">
+          <div class="card"><strong>Pre-Seed (Now)</strong><div class="metric">₹75L–₹1.5 Cr</div>India cloud (AWS <code>ap-south-1</code>), CERT-In VAPT audit, and 3–5 mid-size NBFC pilots.</div>
+          <div class="card"><strong>Year 1 Target</strong><div class="metric">₹2–₹3 Cr ARR</div>~20–25 NBFC/LSP accounts running pre-disbursal KFS &amp; audit receipts.</div>
+          <div class="card"><strong>Year 3 Target</strong><div class="metric">₹30–₹45 Cr ARR</div>Phase 2 expansion into RBI-compliant 8 AM–7 PM soft collections &amp; cooling-off retention.</div>
+        </div>
+        <ul style="margin-top:16px;">
+          <li><strong>Phase 2 Retention Wedge:</strong> Same multilingual voice infrastructure powers compliant 8 AM–7 PM reminder &amp; DPD 1–30 collections without third-party harassment.</li>
+        </ul>
+      </div>
+      <div class="footer-note"><span>Disciplined ARR Progression</span><span>Cloud + Security First</span></div>
+    </section>
+
+    <!-- Slide 10 -->
+    <section class="slide">
+      <div>
+        <div class="slide-num">Slide 10 · Live Verification &amp; Ask</div>
+        <h2>Production-Tested Today, Ready for Pilot Integration</h2>
+        <ul>
+          <li><strong>Live Production URL:</strong> <code>https://kfs-vaani-production.up.railway.app</code> (Sarvam AI + Gemini + Deterministic Sandwich).</li>
+          <li><strong>Engineering Rigor:</strong> Zero-key Docker deployment, 12-point RBI Firewall, real-voice eval suite, and Desktop/Mobile Playwright CI.</li>
+          <li><strong>Pre-Seed Raise (₹75L – ₹1.5 Cr):</strong> Funds India <code>ap-south-1</code> data residency hardening, VAPT certification, CIMS DLA registry connectors, and 3–5 NBFC production rollouts.</li>
+        </ul>
+      </div>
+      <div class="footer-note"><span>KFS Vaani</span><span>Compliant · Vernacular · Auditable</span></div>
+    </section>
+  </main>
+</body>
+</html>

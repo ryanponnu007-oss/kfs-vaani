@@ -45,7 +45,12 @@
     liveCaptionText: '',
     agentMode: 'deterministic_only',
     lastAuditSaveStatus: null,
-    customKfsError: null
+    customKfsError: null,
+    coercionReported: false,
+    coercionConfirmed: false,
+    summaryTeachBack: null,
+    summaryTeachBackAttempts: 0,
+    kfsScanStatus: null
   };
 
   function createFreshScenarioState() {
@@ -62,16 +67,55 @@
     return `KFS-VNI-${dateStr}-${rand}`;
   }
 
-  function computeDisbursalStatus(humanAgentNeeded, scenarioState) {
+  function computeDisbursalStatus(humanAgentNeeded, scenarioState, customState) {
     const q1 = (scenarioState && scenarioState.q1) || {};
     const q2 = (scenarioState && scenarioState.q2) || {};
     const comprehensionFailedTwice =
       (q1.attempts >= 2 && !q1.passed) ||
       (q2.attempts >= 2 && !q2.passed);
-    if (humanAgentNeeded === true || comprehensionFailedTwice) {
+    const coercionFlagged = Boolean(customState && customState.coercionReported === true);
+    if (humanAgentNeeded === true || comprehensionFailedTwice || coercionFlagged) {
       return 'HOLD_FOR_HUMAN_AGENT';
     }
     return 'PROCEED_TO_ESIGN';
+  }
+
+  async function uploadKfsDocument(file) {
+    if (!file) return;
+    if (typeof fetch !== 'function' || (typeof window !== 'undefined' && window.location && window.location.protocol === 'file:')) {
+      state.kfsScanStatus = 'KFS document upload requires the Express server.';
+      renderScreen(state.currentScreen);
+      return;
+    }
+    state.kfsScanStatus = `Scanning ${file.name} via RBI KFS parser...`;
+    renderScreen(state.currentScreen);
+
+    try {
+      const form = new FormData();
+      form.append('kfs_file', file);
+      const res = await fetch('/api/parse-kfs', { method: 'POST', body: form });
+      const data = await res.json();
+      if (res.ok && data && data.ok && data.kfs) {
+        state.kfsScanStatus = `Scanned ${file.name}: ${data.firewall ? `${data.firewall.pass_count}/${data.firewall.total_checks} RBI Firewall PASS` : 'Loaded cleanly'} (PII redacted).`;
+        logInspectorEvent('KFS_DOCUMENT_SCANNED', 'GeminiVisionFirewall', {
+          filename: file.name,
+          pii_redacted: Boolean(data.pii_redacted),
+          firewall_status: data.firewall ? data.firewall.overall_status : 'N/A'
+        });
+        switchActiveKfsProfile(data.kfs);
+      } else {
+        state.kfsScanStatus = (data && (data.message || data.error)) || 'Document scan unavailable in zero-key mode; use Inspector presets or JSON.';
+        logInspectorEvent('KFS_SCAN_FALLBACK', 'ParseKfsEndpoint', {
+          mode: data && data.mode,
+          pii_redacted: Boolean(data && data.pii_redacted)
+        });
+        renderScreen(state.currentScreen);
+        renderInspector();
+      }
+    } catch (err) {
+      state.kfsScanStatus = `Upload failed: ${err.message}`;
+      renderScreen(state.currentScreen);
+    }
   }
 
   function logInspectorEvent(type, handler, details) {
@@ -397,6 +441,14 @@
           <div class="borrower-footer">
             <span><i class="fa-solid fa-building-columns"></i> ${kfs.lender_name} · ${fmtRupees(kfs.loan_amount)}</span>
           </div>
+          <div class="kfs-scan-strip">
+            <span class="text-xs text-muted"><i class="fa-solid fa-file-shield"></i> Have your own KFS photo/PDF?</span>
+            <button type="button" id="s1-upload-kfs-btn" class="btn btn-outline btn-xs">
+              <i class="fa-solid fa-camera"></i> Upload / Scan KFS Paper
+            </button>
+            <input type="file" id="s1-kfs-file-input" accept=".jpg,.jpeg,.png,.pdf,image/jpeg,image/png,application/pdf" hidden>
+          </div>
+          ${state.kfsScanStatus ? `<div id="s1-scan-status" class="kfs-scan-status">${escapeHtml(state.kfsScanStatus)}</div>` : ''}
         </div>
 
         <!-- Audio Recording Consent Toggle (MANDATORY) -->
@@ -456,6 +508,17 @@
           consentGiven: state.consentGiven,
           timestamp: state.consentTimestamp
         });
+      });
+    }
+
+    const uploadBtn = container.querySelector('#s1-upload-kfs-btn');
+    const fileInput = container.querySelector('#s1-kfs-file-input');
+    if (uploadBtn && fileInput) {
+      uploadBtn.addEventListener('click', () => fileInput.click());
+      fileInput.addEventListener('change', () => {
+        if (fileInput.files && fileInput.files[0]) {
+          uploadKfsDocument(fileInput.files[0]);
+        }
       });
     }
 
@@ -1139,6 +1202,7 @@
       intent: result.matched_intent,
       is_escalation: Boolean(result.is_escalation),
       needs_clarification: Boolean(result.needs_clarification),
+      pii_redacted: Boolean(result.pii_redacted),
       calculation: result.calculation || null
     });
 
@@ -1285,6 +1349,48 @@
 
           <div id="scenario-feedback-box" class="scenario-feedback-box"></div>
         </div>
+
+        <!-- Open-Ended 1-Sentence Spoken Teach-Back (Evaluates 3 Core Facts Together) -->
+        <details class="summary-teachback-card" id="s4-summary-details">
+          <summary style="cursor:pointer; font-size:12px; font-weight:800; color:#1e3a8a;">
+            <i class="fa-solid fa-comment-dots"></i> Quick 1-Sentence Spoken Teach-Back (Verify Net Cash, EMI &amp; Late Fee Together)
+          </summary>
+          <p class="text-xs text-muted">Say or type one sentence stating your cash in bank, monthly EMI, and daily late fee.</p>
+          <div class="s4-voice-controls">
+            <button type="button" id="s4-summary-mic-btn" class="btn btn-primary btn-sm s4-mic-btn">
+              <i class="fa-solid fa-microphone"></i>
+              <span>Speak Summary</span>
+            </button>
+            <input
+              type="text"
+              id="s4-summary-input"
+              class="qa-text-input"
+              style="min-height: 44px;"
+              placeholder="e.g. 47000 bank, 4600 EMI, 150 late fee..."
+              aria-label="One-sentence summary teach-back"
+            />
+            <button type="button" id="s4-summary-send" class="btn btn-outline btn-sm" style="min-height: 44px;">
+              Verify 3 Facts
+            </button>
+          </div>
+          <div id="s4-summary-result"></div>
+        </details>
+
+        ${activeData.qNum === 2 ? `
+          <!-- Mandatory Anti-Coercion / Anti-Bribe Confirmation -->
+          <div id="s4-coercion-box" class="anti-coercion-box ${state.coercionReported ? 'flagged' : ''}">
+            <div style="font-weight:800;"><i class="fa-solid fa-shield-halved"></i> Anti-Coercion &amp; Fair-Lending Check</div>
+            <div>Did anyone ask for extra money, commission, or pressure you to sign?</div>
+            <div class="coercion-btn-row">
+              <button type="button" id="s4-coercion-no-btn" class="btn btn-outline coercion-choice-btn">
+                <i class="fa-solid fa-circle-check"></i> No, I understand &amp; consent freely
+              </button>
+              <button type="button" id="s4-coercion-yes-btn" class="btn btn-warning coercion-choice-btn">
+                <i class="fa-solid fa-triangle-exclamation"></i> Yes — Extra fee / pressure (Alert GRO)
+              </button>
+            </div>
+          </div>
+        ` : ''}
 
         <!-- Navigation Buttons -->
         <div class="btn-row">
@@ -1493,6 +1599,123 @@
       });
     }
 
+    const s4SummaryMicBtn = container.querySelector('#s4-summary-mic-btn');
+    const s4SummaryInput = container.querySelector('#s4-summary-input');
+    const s4SummarySend = container.querySelector('#s4-summary-send');
+    const s4SummaryResult = container.querySelector('#s4-summary-result');
+
+    function evaluateOneSentenceTeachBack(rawText) {
+      const clean = String(rawText || '').trim();
+      if (!clean || typeof QAEngine.parseTeachBackSummary !== 'function') return;
+      state.summaryTeachBackAttempts++;
+      const res = QAEngine.parseTeachBackSummary(clean, kfs, cur.lang_code);
+      state.summaryTeachBack = res;
+
+      if (s4SummaryResult) {
+        const pills = Object.values(res.checks).map(c => `
+          <span class="teachback-fact-pill ${c.passed ? 'pass' : 'miss'}">
+            <i class="fa-solid ${c.passed ? 'fa-circle-check' : 'fa-circle-xmark'}"></i>
+            ${escapeHtml(c.label)}: ${escapeHtml(c.formattedExpected)}
+          </span>
+        `).join('');
+        s4SummaryResult.innerHTML = `
+          <div style="display:flex; flex-direction:column; gap:6px; margin-top:6px;">
+            <div class="text-xs">You said: <strong>"${escapeHtml(clean)}"</strong> (${res.matched_count}/${res.total_checks} verified)</div>
+            <div class="teachback-fact-grid">${pills}</div>
+            <div class="text-xs font-bold" style="color:${res.all_passed ? '#065f46' : '#991b1b'};">${escapeHtml(res.feedback_text)}</div>
+          </div>
+        `;
+      }
+
+      if (res.all_passed) {
+        qState.q1.passed = true;
+        qState.q1.attempts = Math.max(1, qState.q1.attempts);
+        qState.q2.passed = true;
+        qState.q2.attempts = Math.max(1, qState.q2.attempts);
+        qState.currentQuestion = 2;
+        if (continueBtn) continueBtn.disabled = false;
+        AudioEngine.playTone('success');
+      } else {
+        AudioEngine.playTone('alert');
+        if (state.summaryTeachBackAttempts >= 2) {
+          state.humanAgentNeeded = true;
+          if (!state.escalationReasons.includes('SUMMARY_TEACHBACK_MISSED_TWICE')) {
+            state.escalationReasons.push('SUMMARY_TEACHBACK_MISSED_TWICE');
+          }
+          if (continueBtn) continueBtn.disabled = false;
+        }
+      }
+
+      AudioEngine.speak(res.feedback_text, cur.lang_code);
+      logInspectorEvent('OPEN_TEACHBACK_EVALUATION', 'ParseTeachBackSummary', {
+        matched: res.matched_count,
+        missed: res.missed_facts,
+        all_passed: res.all_passed
+      });
+      renderInspector();
+    }
+
+    if (s4SummarySend && s4SummaryInput) {
+      s4SummarySend.addEventListener('click', () => evaluateOneSentenceTeachBack(s4SummaryInput.value));
+      s4SummaryInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          evaluateOneSentenceTeachBack(s4SummaryInput.value);
+        }
+      });
+    }
+
+    if (s4SummaryMicBtn) {
+      s4SummaryMicBtn.addEventListener('click', () => {
+        VoiceInputEngine.start(
+          cur.lang_code,
+          (data) => {
+            if (data.interim && s4SummaryInput) s4SummaryInput.value = data.interim;
+            if (data.final) {
+              if (s4SummaryInput) s4SummaryInput.value = data.final;
+              evaluateOneSentenceTeachBack(data.final);
+              VoiceInputEngine.stop();
+            }
+          },
+          (status) => {
+            if (status === 'needs_text_input' || status === 'unsupported' || status === 'error') {
+              if (s4SummaryInput) s4SummaryInput.focus();
+            }
+          }
+        );
+      });
+    }
+
+    const s4CoercionNo = container.querySelector('#s4-coercion-no-btn');
+    const s4CoercionYes = container.querySelector('#s4-coercion-yes-btn');
+    const s4CoercionBox = container.querySelector('#s4-coercion-box');
+    if (s4CoercionNo && s4CoercionYes && s4CoercionBox) {
+      s4CoercionNo.addEventListener('click', () => {
+        state.coercionReported = false;
+        state.coercionConfirmed = true;
+        s4CoercionBox.classList.remove('flagged');
+        AudioEngine.playTone('success');
+        logInspectorEvent('ANTI_COERCION_CHECK', 'BorrowerAttestation', { coercionReported: false });
+      });
+      s4CoercionYes.addEventListener('click', () => {
+        state.coercionReported = true;
+        state.coercionConfirmed = true;
+        state.humanAgentNeeded = true;
+        if (!state.escalationReasons.includes('COERCION_OR_BRIBE_REPORTED')) {
+          state.escalationReasons.push('COERCION_OR_BRIBE_REPORTED');
+        }
+        s4CoercionBox.classList.add('flagged');
+        if (continueBtn) continueBtn.disabled = false;
+        AudioEngine.playTone('alert');
+        logInspectorEvent('ANTI_COERCION_GRO_ALERT', 'BorrowerAttestation', {
+          coercionReported: true,
+          human_agent_needed: true,
+          gro_phone: (kfs.grievance_redressal_officer && kfs.grievance_redressal_officer.phone) || '+91 1800-419-5521'
+        });
+        renderInspector();
+      });
+    }
+
     optionBtns.forEach(btn => {
       btn.addEventListener('click', () => {
         const isCorrect = btn.getAttribute('data-correct') === 'true';
@@ -1584,8 +1807,14 @@
             <i class="fa-solid fa-user-shield"></i>
             <div>
               <strong>Human Loan Officer Handoff Required (e-Sign Held)</strong>
-              <div>Because a borrower question needed human review or comprehension check was missed twice, direct e-Sign is paused (<code>HOLD_FOR_HUMAN_AGENT</code>). A verified human loan officer will call to confirm understanding before disbursal.</div>
+              <div>Because a borrower question needed human review, coercion was flagged, or comprehension check was missed twice, direct e-Sign is paused (<code>HOLD_FOR_HUMAN_AGENT</code>). A verified human loan officer will call to confirm understanding before disbursal.</div>
             </div>
+          </div>
+        ` : ''}
+
+        ${state.coercionReported ? `
+          <div class="anti-coercion-box flagged" id="coercion-gro-alert">
+            <div><strong><i class="fa-solid fa-bell"></i> GRO Anti-Coercion Alert Raised:</strong> You reported extra money demand or pressure. Loan e-Sign is held (<code>HOLD_FOR_HUMAN_AGENT</code>) and Grievance Redressal Officer <strong>${escapeHtml(finalRecord.grievance_redressal_officer.name)} (${escapeHtml(finalRecord.grievance_redressal_officer.phone)})</strong> has been notified.</div>
           </div>
         ` : ''}
 
@@ -1714,6 +1943,20 @@
           <pre class="json-code-box"><code id="final-record-json-code">${escapeHtml(JSON.stringify(finalRecord, null, 2))}</code></pre>
         </div>
 
+        <!-- Mandatory Anti-Coercion / Anti-Bribe Confirmation Before e-Sign -->
+        <div class="anti-coercion-box ${state.coercionReported ? 'flagged' : ''}" id="s5-coercion-box">
+          <div style="font-weight:800;"><i class="fa-solid fa-shield-halved"></i> Pre-Disbursal Anti-Coercion Confirmation</div>
+          <div>Did anyone ask for extra money, commission, or pressure you to sign?</div>
+          <div class="coercion-btn-row">
+            <button type="button" id="s5-coercion-no-btn" class="btn btn-outline coercion-choice-btn">
+              <i class="fa-solid fa-check"></i> No — Free Consent
+            </button>
+            <button type="button" id="s5-coercion-yes-btn" class="btn btn-warning coercion-choice-btn">
+              <i class="fa-solid fa-triangle-exclamation"></i> Yes — Flag GRO &amp; Hold
+            </button>
+          </div>
+        </div>
+
         <!-- Action Buttons -->
         <div class="final-actions-column">
           <button type="button" id="proceed-esign-btn" class="btn btn-success btn-block btn-lg" ${isHeld ? 'disabled' : ''}>
@@ -1800,6 +2043,35 @@
       });
     }
 
+    const s5CoercionNo = container.querySelector('#s5-coercion-no-btn');
+    const s5CoercionYes = container.querySelector('#s5-coercion-yes-btn');
+    if (s5CoercionNo) {
+      s5CoercionNo.addEventListener('click', () => {
+        state.coercionConfirmed = true;
+        state.coercionReported = false;
+        AudioEngine.playTone('success');
+        logInspectorEvent('ANTI_COERCION_CHECK', 'Screen5Confirmation', { coercionReported: false });
+      });
+    }
+    if (s5CoercionYes) {
+      s5CoercionYes.addEventListener('click', () => {
+        state.coercionReported = true;
+        state.coercionConfirmed = true;
+        state.humanAgentNeeded = true;
+        if (!state.escalationReasons.includes('COERCION_OR_BRIBE_REPORTED')) {
+          state.escalationReasons.push('COERCION_OR_BRIBE_REPORTED');
+        }
+        AudioEngine.playTone('alert');
+        logInspectorEvent('ANTI_COERCION_GRO_ALERT', 'Screen5Confirmation', {
+          coercionReported: true,
+          human_agent_needed: true,
+          disbursal_status: 'HOLD_FOR_HUMAN_AGENT'
+        });
+        renderScreen5(container);
+        renderInspector();
+      });
+    }
+
     const restartBtn = container.querySelector('#restart-flow-btn');
     if (restartBtn) {
       restartBtn.addEventListener('click', () => {
@@ -1812,6 +2084,10 @@
         state.scenarioState = createFreshScenarioState();
         state.humanAgentNeeded = false;
         state.escalationReasons = [];
+        state.coercionReported = false;
+        state.coercionConfirmed = false;
+        state.summaryTeachBack = null;
+        state.summaryTeachBackAttempts = 0;
         state.lastAuditSaveStatus = null;
         goToScreen(1);
       });
@@ -1823,8 +2099,11 @@
     const st = customState || state;
     const kfs = customKfs || activeKfs();
     const cur = (customState ? null : t()) || { lang_name: 'English', lang_code: 'en-IN' };
-    const disbursalStatus = computeDisbursalStatus(st.humanAgentNeeded, st.scenarioState);
+    const disbursalStatus = computeDisbursalStatus(st.humanAgentNeeded, st.scenarioState, st);
     const summary = typeof kfsLib.calculateLoanSummary === 'function' ? kfsLib.calculateLoanSummary(kfs) : null;
+    const firewall = typeof kfsLib.evaluateRbiComplianceFirewall === 'function'
+      ? kfsLib.evaluateRbiComplianceFirewall(kfs)
+      : null;
     const baselines = kfs.regulatory_baselines || kfsLib.RBI_REGULATORY_BASELINES || [
       'RBI KFS Circular Apr 15, 2024',
       'RBI Digital Lending Directions 2025',
@@ -1883,10 +2162,26 @@
       replays_triggered: st.replaysTriggered || 0,
       scenario_evaluation: {
         q1_cash_in_bank: st.scenarioState.q1,
-        q2_late_fee: st.scenarioState.q2
+        q2_late_fee: st.scenarioState.q2,
+        summary_teachback: st.summaryTeachBack ? {
+          matched_count: st.summaryTeachBack.matched_count,
+          missed_facts: st.summaryTeachBack.missed_facts,
+          all_passed: st.summaryTeachBack.all_passed
+        } : null
       },
-      agent_flagged: Boolean(st.humanAgentNeeded || disbursalStatus === 'HOLD_FOR_HUMAN_AGENT'),
-      human_agent_needed: Boolean(st.humanAgentNeeded || disbursalStatus === 'HOLD_FOR_HUMAN_AGENT'),
+      anti_coercion_check: {
+        coercion_or_bribe_reported: Boolean(st.coercionReported),
+        status: st.coercionReported ? 'HOLD_GRO_ALERT' : 'FREE_CONSENT_CONFIRMED'
+      },
+      compliance_firewall_summary: firewall ? {
+        overall_status: firewall.overall_status,
+        pass_count: firewall.pass_count,
+        warning_count: firewall.warning_count,
+        fail_count: firewall.fail_count,
+        total_checks: firewall.total_checks
+      } : null,
+      agent_flagged: Boolean(st.humanAgentNeeded || st.coercionReported || disbursalStatus === 'HOLD_FOR_HUMAN_AGENT'),
+      human_agent_needed: Boolean(st.humanAgentNeeded || st.coercionReported || disbursalStatus === 'HOLD_FOR_HUMAN_AGENT'),
       escalation_reasons: st.escalationReasons || [],
       consent_timestamp: st.consentTimestamp,
       storage_disclaimer: 'Simulated lender-side storage (demo). No personal data kept by KFS Vaani.',
@@ -1914,6 +2209,10 @@
     state.qaInteractions = [];
     state.humanAgentNeeded = false;
     state.escalationReasons = [];
+    state.coercionReported = false;
+    state.coercionConfirmed = false;
+    state.summaryTeachBack = null;
+    state.summaryTeachBackAttempts = 0;
     state.customKfsError = null;
     logInspectorEvent('KFS_PROFILE_SWITCH', 'JudgeControl', {
       loan_id: updated.loan_id,
@@ -2014,6 +2313,52 @@
           }
         });
       }
+    } else if (state.inspectorTab === 'rbi-firewall') {
+      const firewall = typeof kfsLib.evaluateRbiComplianceFirewall === 'function'
+        ? kfsLib.evaluateRbiComplianceFirewall(kfs)
+        : null;
+      content.innerHTML = `
+        <div class="inspector-pane" id="inspector-firewall-pane">
+          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:6px;">
+            <div class="inspector-pane-title" style="margin-bottom:0;"><i class="fa-solid fa-shield-halved"></i> 12-Point RBI Compliance Firewall</div>
+            <button type="button" id="inspector-upload-kfs-btn" class="btn btn-outline btn-xs">
+              <i class="fa-solid fa-camera"></i> Upload / Scan KFS Paper
+            </button>
+            <input type="file" id="inspector-kfs-file-input" accept=".jpg,.jpeg,.png,.pdf,image/jpeg,image/png,application/pdf" hidden>
+          </div>
+          ${state.kfsScanStatus ? `<div class="text-xs" style="color:#93c5fd; margin-bottom:6px;">${escapeHtml(state.kfsScanStatus)}</div>` : ''}
+          ${firewall ? `
+            <div class="firewall-summary-bar">
+              <span>Overall: <strong class="firewall-badge ${firewall.overall_status.toLowerCase()}">${firewall.overall_status}</strong></span>
+              <span style="color:#34d399;">PASS: ${firewall.pass_count}</span>
+              <span style="color:#fbbf24;">WARN: ${firewall.warning_count}</span>
+              <span style="color:#f87171;">FAIL: ${firewall.fail_count}</span>
+            </div>
+            <div class="firewall-list">
+              ${firewall.checks.map(chk => `
+                <div class="firewall-row">
+                  <div class="firewall-row-top">
+                    <span>${escapeHtml(chk.title)} <span style="color:#94a3b8; font-weight:500;">(${escapeHtml(chk.rule_code)})</span></span>
+                    <span class="firewall-badge ${chk.status.toLowerCase()}">${chk.status}</span>
+                  </div>
+                  <div style="color:#cbd5e1;">${escapeHtml(chk.detail)}</div>
+                </div>
+              `).join('')}
+            </div>
+          ` : '<div class="text-xs text-muted">Firewall helper unavailable.</div>'}
+        </div>
+      `;
+
+      const insUploadBtn = content.querySelector('#inspector-upload-kfs-btn');
+      const insFileInput = content.querySelector('#inspector-kfs-file-input');
+      if (insUploadBtn && insFileInput) {
+        insUploadBtn.addEventListener('click', () => insFileInput.click());
+        insFileInput.addEventListener('change', () => {
+          if (insFileInput.files && insFileInput.files[0]) {
+            uploadKfsDocument(insFileInput.files[0]);
+          }
+        });
+      }
     } else if (state.inspectorTab === 'events') {
       content.innerHTML = `
         <div class="inspector-pane">
@@ -2071,47 +2416,53 @@
         </div>
       `;
     } else if (state.inspectorTab === 'lender-roi') {
-      const kfsCostPerLoan = 10;
-      const traditionalCallCost = 85;
-      const netSavingsPerLoan = traditionalCallCost - kfsCostPerLoan;
-      const savingsPct = ((netSavingsPerLoan / traditionalCallCost) * 100).toFixed(1);
-      const monthlyLoans = 10000;
-      const monthlyNetSavings = netSavingsPerLoan * monthlyLoans;
-      const feeToLoanPct = ((kfsCostPerLoan / Math.max(1, kfs.loan_amount)) * 100).toFixed(2);
-      const isEscalated = Boolean(state.humanAgentNeeded);
+      const monthlyLoans = 3500;
+      const saasFeeMonthly = 50000;
+      const sessionFee = 15;
+      const enterpriseSessionFee = 10;
+      const manualCallCost = 85;
+      const cogsPerSession = 2;
+      const kfsVaaniMonthlySpend = saasFeeMonthly + (monthlyLoans * sessionFee);
+      const manualMonthlySpend = monthlyLoans * manualCallCost;
+      const monthlyNetSavings = manualMonthlySpend - kfsVaaniMonthlySpend;
+      const netSavingsPerLoanMin = manualCallCost - sessionFee;
+      const netSavingsPerLoanMax = manualCallCost - enterpriseSessionFee;
+      const monthlyCogs = monthlyLoans * cogsPerSession;
+      const grossMarginPct = (((kfsVaaniMonthlySpend - monthlyCogs) / kfsVaaniMonthlySpend) * 100).toFixed(1);
+      const isEscalated = Boolean(state.humanAgentNeeded || state.coercionReported);
 
       content.innerHTML = `
         <div class="inspector-pane" id="inspector-roi-pane">
-          <div class="inspector-pane-title"><i class="fa-solid fa-indian-rupee-sign"></i> Lender B2B ROI vs ₹${kfsCostPerLoan}/Loan Fee</div>
-          <p class="text-xs text-muted mb-2">Automated pre-disbursal voice consent replaces 100% manual regional calling with deterministic triage — routing only escalated loans to human officers.</p>
+          <div class="inspector-pane-title"><i class="fa-solid fa-indian-rupee-sign"></i> Embedded B2B (Model C) Unit Economics</div>
+          <p class="text-xs text-muted mb-2"><strong>₹0 consumer CAC · 0% DLG credit risk.</strong> Embedded SaaS (₹50k/mo) + ₹15/session (Enterprise ₹10/session) replaces ~₹85 manual tele-calling for mid-size NBFCs (3,500 loans/mo baseline).</p>
           <div class="roi-grid">
             <div class="roi-card">
-              <span>KFS Vaani Fee / Loan</span>
-              <strong style="color:#38bdf8;">${fmtRupees(kfsCostPerLoan)}</strong>
+              <span>Model C Pricing</span>
+              <strong style="color:#38bdf8;">${fmtRupees(saasFeeMonthly)}/mo + ₹${sessionFee}/sess (Ent ₹${enterpriseSessionFee})</strong>
             </div>
             <div class="roi-card">
-              <span>Manual Call Center Avg</span>
-              <strong style="color:#fbbf24;">${fmtRupees(traditionalCallCost)}</strong>
+              <span>Manual Tele-Caller Cost</span>
+              <strong style="color:#fbbf24;">${fmtRupees(manualCallCost)} / loan</strong>
             </div>
             <div class="roi-card">
-              <span>Net Savings / Loan</span>
-              <strong>${fmtRupees(netSavingsPerLoan)} (${savingsPct}%)</strong>
+              <span>Variable Savings / Loan</span>
+              <strong>${fmtRupees(netSavingsPerLoanMin)}–${fmtRupees(netSavingsPerLoanMax)}</strong>
             </div>
             <div class="roi-card">
-              <span>10,000 Loans/Mo Savings</span>
+              <span>3,500 Loans/Mo NBFC Savings</span>
               <strong>${fmtRupees(monthlyNetSavings)}/mo</strong>
             </div>
             <div class="roi-card">
-              <span>Fee % of ${fmtRupees(kfs.loan_amount)} Loan</span>
-              <strong style="color:#38bdf8;">${feeToLoanPct}%</strong>
+              <span>Deterministic/TTS COGS &amp; Margin</span>
+              <strong style="color:#34d399;">~₹${cogsPerSession.toFixed(2)}/sess (~${grossMarginPct}% GM)</strong>
             </div>
             <div class="roi-card">
               <span>Current Session Triage</span>
-              <strong style="color:${isEscalated ? '#fbbf24' : '#34d399'};">${isEscalated ? 'Human Handoff' : '100% Straight-Through'}</strong>
+              <strong style="color:${isEscalated ? '#fbbf24' : '#34d399'};">${isEscalated ? 'Human / GRO Hold' : 'Straight-Through'}</strong>
             </div>
           </div>
           <div class="text-xs text-muted">
-            Also cuts RBI Ombudsman (14448) mis-selling disputes and Early Payment Defaults via immutable SHA-256 teach-back logs &amp; QR borrower receipts.
+            <strong>Phase 2 Expansion:</strong> RBI-Compliant Voice Collections (8 AM–7 PM only) on identical voice infra. Cloud target: India (<code>ap-south-1</code>) + CERT-In VAPT + CIMS DLA readiness.
           </div>
         </div>
       `;

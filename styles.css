@@ -1866,3 +1866,146 @@ body {
   color: #34d399;
   font-size: 14px;
 }
+
+/* KFS Paper Scanner (Screen 1 & Inspector) */
+.kfs-scan-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 8px;
+  margin-top: 8px;
+  border-top: 1px dashed #cbd5e1;
+}
+
+.kfs-scan-status {
+  font-size: 11px;
+  color: #334155;
+  margin-top: 6px;
+  line-height: 1.35;
+}
+
+/* Open-Ended 1-Sentence Teach-Back & Anti-Coercion Gate */
+.summary-teachback-card {
+  background: #f0f9ff;
+  border: 1.5px solid #bae6fd;
+  border-radius: var(--radius-md);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.teachback-fact-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.teachback-fact-pill {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 4px 8px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.teachback-fact-pill.pass {
+  background: #ecfdf5;
+  color: #065f46;
+  border: 1px solid #10b981;
+}
+
+.teachback-fact-pill.miss {
+  background: #fef2f2;
+  color: #991b1b;
+  border: 1px solid #ef4444;
+}
+
+.anti-coercion-box {
+  background: #fffbeb;
+  border: 1.5px solid #fbbf24;
+  border-radius: var(--radius-md);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12px;
+  color: #78350f;
+}
+
+.anti-coercion-box.flagged {
+  background: #fef2f2;
+  border-color: #ef4444;
+  color: #991b1b;
+}
+
+.coercion-btn-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.coercion-choice-btn {
+  flex: 1 1 130px;
+  min-height: 40px;
+  font-size: 12px;
+}
+
+/* 12-Point RBI Compliance Firewall (Inspector) */
+.firewall-summary-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  background: #1e293b;
+  border: 1px solid #334155;
+  border-radius: 8px;
+  padding: 8px 10px;
+  margin-bottom: 8px;
+  font-size: 11px;
+}
+
+.firewall-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.firewall-row {
+  background: #1e293b;
+  border: 1px solid #334155;
+  border-radius: 6px;
+  padding: 7px 9px;
+  font-size: 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.firewall-row-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-weight: 700;
+  color: #f8fafc;
+}
+
+.firewall-badge {
+  font-size: 10px;
+  font-weight: 800;
+  padding: 2px 6px;
+  border-radius: 4px;
+  white-space: nowrap;
+}
+
+.firewall-badge.pass { background: rgba(16, 185, 129, 0.2); color: #34d399; }
+.firewall-badge.warning { background: rgba(245, 158, 11, 0.2); color: #fbbf24; }
+.firewall-badge.fail { background: rgba(239, 68, 68, 0.2); color: #f87171; }

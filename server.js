@@ -14,13 +14,15 @@ const path = require('path');
 const crypto = require('crypto');
 const express = require('express');
 const QRCode = require('qrcode');
+const multer = require('multer');
 
 const {
   RBI_REGULATORY_BASELINES,
   LENDER_KFS_DATA,
   normalizeKFS,
   calculateLateFee,
-  calculateLoanSummary
+  calculateLoanSummary,
+  evaluateRbiComplianceFirewall
 } = require('./kfs-data.js');
 const QAEngine = require('./qa-engine.js');
 
@@ -131,6 +133,20 @@ function validateAgentNumbers(aiResult, kfs, summary, lateTable) {
   };
 }
 
+/**
+ * DPDP 2025 / RBI Privacy Redaction Layer
+ * Strips borrower PII before sending any KFS payload to external LLM APIs.
+ */
+function redactPiiForExternalLlm(kfs) {
+  if (!kfs || typeof kfs !== 'object') return {};
+  const redacted = JSON.parse(JSON.stringify(kfs));
+  if ('borrower_name' in redacted) redacted.borrower_name = '[BORROWER]';
+  if ('borrower_phone' in redacted) redacted.borrower_phone = '[MASKED_PHONE]';
+  if ('borrower_id' in redacted) redacted.borrower_id = '[BORROWER_ID]';
+  if ('disbursal_bank_account' in redacted) redacted.disbursal_bank_account = '[MASKED_ACCOUNT]';
+  return redacted;
+}
+
 function buildFactFencedSystemPrompt(kfs, summary, lateTable, langCode) {
   const langNames = {
     ml: 'Malayalam (മലയാളം) or Manglish if user writes in Manglish',
@@ -176,9 +192,10 @@ async function callGeminiAgent({ query, lang, history, kfs }) {
   const apiKey = getGeminiApiKey();
   if (!apiKey) return null;
 
-  const summary = calculateLoanSummary(kfs);
-  const lateTable = buildDeterministicLateTable(kfs);
-  const systemPrompt = buildFactFencedSystemPrompt(kfs, summary, lateTable, lang);
+  const redactedKfs = redactPiiForExternalLlm(kfs);
+  const summary = calculateLoanSummary(redactedKfs);
+  const lateTable = buildDeterministicLateTable(redactedKfs);
+  const systemPrompt = buildFactFencedSystemPrompt(redactedKfs, summary, lateTable, lang);
   const recentHistory = Array.isArray(history) ? history.slice(-6) : [];
   const historyBlock = recentHistory.map(turn => ({
     role: turn.role === 'assistant' ? 'model' : 'user',
@@ -443,6 +460,55 @@ async function transcribeAudioServer(audioBuffer, mimeType, lang) {
   return null;
 }
 
+async function parseKfsDocumentWithGemini(fileBuffer, mimeType, filename) {
+  const apiKey = getGeminiApiKey();
+  if (!apiKey) return null;
+
+  const model = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const prompt = [
+    'Extract structured RBI Key Facts Statement (KFS) loan parameters from this uploaded JPG/PNG/PDF document.',
+    'DPDP PRIVACY RULE: Do NOT output real borrower personal PII. ALWAYS set "borrower_name": "[BORROWER]", "borrower_phone": "[MASKED_PHONE]", and "disbursal_bank_account": "[MASKED_ACCOUNT]".',
+    'Return strictly valid JSON with numeric fields where present:',
+    '{"loan_id","unique_proposal_id","lender_name","lender_rbi_registration","borrower_name","borrower_phone","disbursal_bank_account","disbursal_mode","loan_amount","processing_fee","net_disbursed","monthly_emi","tenure_months","late_fee_per_day","cooling_off_days","foreclosure_charge","annual_percentage_rate","nominal_interest_rate","declared_monthly_income","kfs_validity_working_days","first_emi_date"}',
+    `Source filename hint (ignore PII): ${String(filename || 'kfs-document').slice(0, 80)}`
+  ].join('\n');
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15000);
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: controller.signal,
+      body: JSON.stringify({
+        contents: [{
+          role: 'user',
+          parts: [
+            { text: prompt },
+            { inlineData: { mimeType: mimeType || 'image/jpeg', data: fileBuffer.toString('base64') } }
+          ]
+        }],
+        generationConfig: {
+          temperature: 0.0,
+          maxOutputTokens: 700,
+          responseMimeType: 'application/json'
+        }
+      })
+    });
+    if (!res.ok) {
+      throw new Error(`Gemini Vision HTTP ${res.status}`);
+    }
+    const payload = await res.json();
+    const rawText = payload?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+    const cleaned = rawText.replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim();
+    const extracted = JSON.parse(cleaned);
+    return redactPiiForExternalLlm(extracted);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function createApp(options = {}) {
   const app = express();
   const dataDir = options.dataDir || path.join(__dirname, 'data');
@@ -452,8 +518,33 @@ function createApp(options = {}) {
   const ttsFetcher = options.ttsFetcher || fetchTtsAudio;
   const agentCaller = options.agentCaller || callGeminiAgent;
   const transcriber = options.transcriber || transcribeAudioServer;
+  const kfsParser = options.kfsParser || parseKfsDocumentWithGemini;
   const isGeminiConfigured = options.isGeminiConfigured || (() => Boolean(getGeminiApiKey()));
   const isSarvamConfigured = options.isSarvamConfigured || (() => Boolean(getSarvamApiKey()));
+
+  function escapeXmlServer(str) {
+    return String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&apos;');
+  }
+
+  const uploadKfs = multer({
+    storage: multer.memoryStorage(),
+    limits: { fileSize: 5 * 1024 * 1024 },
+    fileFilter: (req, file, cb) => {
+      const mime = String(file.mimetype || '').toLowerCase();
+      const name = String(file.originalname || '').toLowerCase();
+      const allowedMime = ['image/jpeg', 'image/jpg', 'image/png', 'application/pdf'].includes(mime);
+      const allowedExt = /\.(jpe?g|png|pdf)$/.test(name);
+      if (allowedMime || allowedExt) {
+        return cb(null, true);
+      }
+      return cb(new Error('Unsupported KFS file type. Upload JPG, PNG, or PDF (max 5 MB).'));
+    }
+  });
 
   function escapeHtmlServer(str) {
     return String(str || '')
@@ -488,6 +579,7 @@ function createApp(options = {}) {
   }
 
   app.use(express.json({ limit: '2mb' }));
+  app.use(express.urlencoded({ extended: false }));
 
   // Serve static web app files cleanly (do not expose server.js, tests/, or data/ directly)
   const publicFiles = new Set([
@@ -503,6 +595,14 @@ function createApp(options = {}) {
 
   app.get('/', (req, res) => {
     res.sendFile(path.join(__dirname, 'index.html'));
+  });
+
+  app.get('/docs/pitch-deck.html', (req, res) => {
+    const deckPath = path.join(__dirname, 'docs', 'pitch-deck.html');
+    if (fs.existsSync(deckPath)) {
+      return res.sendFile(deckPath);
+    }
+    return res.status(404).send('Pitch deck not found');
   });
 
   app.get(/^\/[^/]+$/, (req, res, next) => {
@@ -683,14 +783,16 @@ function createApp(options = {}) {
       return res.json({
         ...deterministicResult,
         source: 'deterministic_js',
-        ai_used: false
+        ai_used: false,
+        pii_redacted: true
       });
     }
 
     // Step 2: Optional Gemini AI for open-ended queries when GEMINI_API_KEY (or injected agentCaller) is configured
     if (isGeminiConfigured()) {
       try {
-        const aiResult = await agentCaller({ query, lang, history, kfs: activeKfs });
+        const redactedKfs = redactPiiForExternalLlm(activeKfs);
+        const aiResult = await agentCaller({ query, lang, history, kfs: redactedKfs });
         if (aiResult) {
           const summary = calculateLoanSummary(activeKfs);
           const lateTable = buildDeterministicLateTable(activeKfs);
@@ -701,12 +803,14 @@ function createApp(options = {}) {
               ...deterministicResult,
               source: 'numeric_guard_fallback',
               ai_used: false,
+              pii_redacted: true,
               hallucination_guard_triggered: true,
               rejected_numbers: guard.unverified
             });
           }
           return res.json({
             ...aiResult,
+            pii_redacted: true,
             hallucination_guard_triggered: false
           });
         }
@@ -719,8 +823,108 @@ function createApp(options = {}) {
     return res.json({
       ...deterministicResult,
       source: 'deterministic_fallback',
-      ai_used: false
+      ai_used: false,
+      pii_redacted: true
     });
+  });
+
+  // Real KFS Photo / PDF Scanner + 12-Point RBI Compliance Firewall
+  app.post('/api/parse-kfs', (req, res) => {
+    uploadKfs.any()(req, res, async (uploadErr) => {
+      if (uploadErr) {
+        return res.status(400).json({ ok: false, error: uploadErr.message, pii_redacted: true });
+      }
+      const file = (Array.isArray(req.files) && req.files[0]) ? req.files[0] : req.file;
+      if (!file || !file.buffer || !file.buffer.length) {
+        return res.status(400).json({ ok: false, error: 'Missing KFS JPG/PNG/PDF upload file.', pii_redacted: true });
+      }
+
+      if (!isGeminiConfigured() && !options.kfsParser) {
+        return res.json({
+          ok: false,
+          mode: 'deterministic_only',
+          pii_redacted: true,
+          message: 'KFS document scanning requires GEMINI_API_KEY; load sample presets or custom JSON in the Judge Inspector.'
+        });
+      }
+
+      try {
+        const extracted = await kfsParser(file.buffer, file.mimetype, file.originalname);
+        const redactedExtracted = redactPiiForExternalLlm(extracted || {});
+        const normalized = redactPiiForExternalLlm(normalizeKFS(redactedExtracted));
+        const summary = calculateLoanSummary(normalized);
+        const firewall = evaluateRbiComplianceFirewall(normalized);
+        return res.json({
+          ok: true,
+          mode: 'hybrid_ai',
+          pii_redacted: true,
+          filename: file.originalname,
+          kfs: normalized,
+          summary,
+          firewall
+        });
+      } catch (err) {
+        return res.status(422).json({
+          ok: false,
+          mode: 'hybrid_ai',
+          pii_redacted: true,
+          error: 'Could not extract structured KFS terms cleanly: ' + err.message
+        });
+      }
+    });
+  });
+
+  // Optional Twilio TwiML Voice Webhooks (zero API keys needed for webhook responses)
+  app.post('/api/voice-call/start', (req, res) => {
+    const body = req.body || {};
+    const dtmfMap = { '1': 'ml', '2': 'hi', '3': 'ta', '4': 'en' };
+    const reqLang = String(req.query.lang || body.lang || dtmfMap[String(body.Digits || '').trim()] || 'en').split('-')[0].toLowerCase();
+    const lang = ['ml', 'hi', 'ta', 'en'].includes(reqLang) ? reqLang : 'en';
+    const bcp = BCP47_MAP[lang] || 'en-IN';
+    const kfs = LENDER_KFS_DATA;
+
+    const intro = `Welcome to KFS Vaani pre-disbursal voice check for ${kfs.lender_name}. Sanctioned loan is ${kfs.loan_amount} rupees, processing fee ${kfs.processing_fee} rupees, cash reaching your bank is ${kfs.net_disbursed} rupees, and monthly EMI is ${kfs.monthly_emi} rupees for ${kfs.tenure_months} months. Ask a question now, or say late fee or cooling off.`;
+    const twiml = `<?xml version="1.0" encoding="UTF-8"?>
+<Response>
+  <Gather input="speech dtmf" action="/api/voice-call/turn?lang=${encodeURIComponent(lang)}" method="POST" speechTimeout="auto" language="${escapeXmlServer(bcp)}">
+    <Say language="${escapeXmlServer(bcp)}">${escapeXmlServer(intro)}</Say>
+  </Gather>
+  <Say language="${escapeXmlServer(bcp)}">Thank you for calling KFS Vaani.</Say>
+</Response>`;
+    return res.status(200).type('application/xml; charset=utf-8').send(twiml);
+  });
+
+  app.post('/api/voice-call/turn', async (req, res) => {
+    const body = req.body || {};
+    const reqLang = String(req.query.lang || body.lang || 'en').split('-')[0].toLowerCase();
+    const lang = ['ml', 'hi', 'ta', 'en'].includes(reqLang) ? reqLang : 'en';
+    const bcp = BCP47_MAP[lang] || 'en-IN';
+    const query = String(body.SpeechResult || body.query || body.Digits || '').trim();
+
+    let reply = QAEngine.processQuery(query || 'emi', lang, LENDER_KFS_DATA);
+    if (reply.handler === 'OUT_OF_SCOPE_ESCALATION' && isGeminiConfigured()) {
+      try {
+        const redactedKfs = redactPiiForExternalLlm(LENDER_KFS_DATA);
+        const aiResult = await agentCaller({ query, lang, history: [], kfs: redactedKfs });
+        if (aiResult) {
+          const summary = calculateLoanSummary(LENDER_KFS_DATA);
+          const lateTable = buildDeterministicLateTable(LENDER_KFS_DATA);
+          if (validateAgentNumbers(aiResult, LENDER_KFS_DATA, summary, lateTable).valid) {
+            reply = aiResult;
+          }
+        }
+      } catch (_) {}
+    }
+
+    const spoken = reply.spoken_text || reply.display_text || 'Routed to a human loan officer.';
+    const twiml = `<?xml version="1.0" encoding="UTF-8"?>
+<Response>
+  <Say language="${escapeXmlServer(bcp)}">${escapeXmlServer(spoken)}</Say>
+  <Gather input="speech dtmf" action="/api/voice-call/turn?lang=${encodeURIComponent(lang)}" method="POST" speechTimeout="auto" language="${escapeXmlServer(bcp)}">
+    <Say language="${escapeXmlServer(bcp)}">Ask another question or hang up when done.</Say>
+  </Gather>
+</Response>`;
+    return res.status(200).type('application/xml; charset=utf-8').send(twiml);
   });
 
   // Persist completed acknowledgement audit records locally
@@ -974,6 +1178,7 @@ if (require.main === module) {
 
 module.exports = {
   createApp,
+  redactPiiForExternalLlm,
   buildFactFencedSystemPrompt,
   buildAllowedNumbersSet,
   validateAgentNumbers,

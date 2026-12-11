@@ -372,99 +372,212 @@
     return null;
   }
 
+  const VERNACULAR_AMOUNT_PHRASES = [
+    // 47,000
+    ["നാല്പത്തിയേഴായിരം", 47000], ["നാൽപ്പത്തിയേഴായിരം", 47000], ["നാൽപത്തിയേഴായിരം", 47000],
+    ["nalpathiyezhayiram", 47000], ["naalpathiyezhayiram", 47000],
+    ["सैंतालीस हजार", 47000], ["सैंतालीस हज़ार", 47000], ["saintalis hazar", 47000], ["sentalis hajar", 47000],
+    ["நாற்பத்தேழாயிரம்", 47000], ["நாற்பத்தி ஏழாயிரம்", 47000], ["naarpazhathezhayiram", 47000],
+    // 50,000
+    ["അൻപതിനായിരം", 50000], ["അമ്പതിനായിരം", 50000], ["anpathinayiram", 50000],
+    ["पचास हजार", 50000], ["पचास हज़ार", 50000], ["pachas hazar", 50000],
+    ["ஐம்பதாயிரம்", 50000], ["aimbathayiram", 50000],
+    // 4,600
+    ["നാലായിരത്തി അറുന്നൂറ്", 4600], ["നാലായിരത്തി അറുനൂറ്", 4600], ["നാലായിരത്തറുനൂറ്", 4600],
+    ["nalaayirathi arunooru", 4600], ["naalaayirathi arunooru", 4600],
+    ["चार हजार छह सौ", 4600], ["चार हज़ार छह सौ", 4600], ["छियालीस सौ", 4600], ["chaar hazar chhe sau", 4600],
+    ["நான்காயிரத்து அறுநூறு", 4600], ["நாலாயிரத்து அறுநூறு", 4600], ["nangayirathu arunooru", 4600],
+    // 44,000
+    ["നാൽപ്പത്തിനാലായിരം", 44000], ["നാല്പത്തിനാലായിരം", 44000],
+    ["चवालीस हजार", 44000], ["நாற்பத்தி நாலாயிரம்", 44000],
+    // 24,000 / 25,000 / 2,300 / 96,000 / 6,400 / 1,00,000
+    ["ഇരുപത്തിനാലായിരം", 24000], ["ഇരുപത്തയ്യായിരം", 25000], ["രണ്ടായിരത്തി മുന്നൂറ്", 2300],
+    ["തൊണ്ണൂറ്റാറായിരം", 96000], ["ആറായിരത്തി നാനൂറ്", 6400], ["ഒരു ലക്ഷം", 100000],
+    ["चौबीस हजार", 24000], ["पच्चीस हजार", 25000], ["दो हजार तीन सौ", 2300],
+    ["छियानवे हजार", 96000], ["छह हजार चार सौ", 6400], ["एक लाख", 100000],
+    ["இருபத்தி நான்காயிரம்", 24000], ["இருபத்தைந்தாயிரம்", 25000], ["இரண்டாயிரத்து முன்னூறு", 2300],
+    ["தொண்ணூற்றாறாயிரம்", 96000], ["ஆறாயிரத்து நானூறு", 6400], ["ஒரு லட்சம்", 100000],
+    // 3,000 / 750 / 450 / 300 / 250 / 150 / 100
+    ["മൂവായിരം", 3000], ["तीन हजार", 3000], ["மூவாயிரம்", 3000],
+    ["എഴുന്നൂറ്റമ്പത്", 750], ["सात सौ पचास", 750], ["எழுநூற்று ஐம்பது", 750],
+    ["നാനൂറ്റമ്പത്", 450], ["നാനൂറ്റി അൻപത്", 450], ["നാനൂറ്റി അമ്പത്", 450],
+    ["चार सौ पचास", 450], ["साढ़े चार सौ", 450],
+    ["நானூற்று ஐம்பது", 450], ["நானூற்றி ஐம்பது", 450],
+    ["മുന്നൂറ്", 300], ["तीन सौ", 300], ["முன்னூறு", 300],
+    ["ഇരുന്നൂറ്റമ്പത്", 250], ["दो सौ पचास", 250], ["இருநூற்று ஐம்பது", 250],
+    ["നൂറ്റമ്പത്", 150], ["നൂറ്റി അൻപത്", 150], ["നൂറ്റി അമ്പത്", 150], ["nootambathu", 150],
+    ["एक सौ पचास", 150], ["डेढ़ सौ", 150], ["ek sau pachas", 150], ["dedh sau", 150],
+    ["நூற்று ஐம்பது", 150], ["nootru aimbathu", 150],
+    ["നൂറ്", 100], ["एक सौ", 100], ["நூறு", 100],
+    ["സെവൻറി ഫോർ", 74]
+  ].sort((a, b) => b[0].length - a[0].length);
+
   /**
-   * Parse spoken rupee amounts for Screen 4 voice teach-back (deterministic)
-   * Supports digits ("47000", "47,000", "47k", "₹450"), English words, Malayalam, Hindi, Tamil.
+   * Extract all spoken/typed rupee amounts from a single or multi-fact sentence deterministically.
+   * Scans longest vernacular phrases first (masking consumed text) so e.g. 450 does not double-match 150.
    * @param {string} text
-   * @returns {number|null}
+   * @returns {number[]}
    */
-  function parseSpokenAmount(text) {
-    if (!text || typeof text !== 'string') return null;
-    const raw = text.trim();
-    if (!raw) return null;
-    const lower = raw.toLowerCase();
+  function extractAllSpokenAmounts(text) {
+    if (!text || typeof text !== 'string') return [];
+    let working = text.toLowerCase().replace(/[₹]/g, ' ').replace(/\brs\.?\b/g, ' ');
+    const found = new Set();
 
-    // 1. Direct digits with optional commas or 'k' suffix (e.g. "47,000", "47000", "47k", "₹450")
-    const cleanedNumeric = lower.replace(/[₹,]/g, '').replace(/\brs\.?\b/g, ' ');
-    const kMatch = cleanedNumeric.match(/\b(\d+(?:\.\d+)?)\s*k\b/i);
-    if (kMatch) {
-      return Math.round(parseFloat(kMatch[1]) * 1000);
+    // 1. Decimal/integer 'k' suffix (e.g. "47k", "4.6k")
+    working = working.replace(/\b(\d+(?:\.\d+)?)\s*k\b/gi, (_, numStr) => {
+      const val = Math.round(parseFloat(numStr) * 1000);
+      if (Number.isFinite(val) && val > 0) found.add(val);
+      return ' ';
+    });
+
+    // 2. Digit numbers with commas (e.g. "47,000", "4,600", "150")
+    working = working.replace(/\b\d[\d,]*(?:\.\d+)?\b/g, (tok) => {
+      const val = Math.round(parseFloat(tok.replace(/,/g, '')));
+      if (Number.isFinite(val) && val > 0) found.add(val);
+      return ' ';
+    });
+
+    // 3. Vernacular phrases longest-first, masking each match so substrings cannot double-fire
+    for (const [phrase, amount] of VERNACULAR_AMOUNT_PHRASES) {
+      let idx = working.indexOf(phrase);
+      while (idx !== -1) {
+        found.add(amount);
+        working = working.slice(0, idx) + ' ' + working.slice(idx + phrase.length);
+        idx = working.indexOf(phrase);
+      }
     }
 
-    const numMatch = cleanedNumeric.match(/\b\d+\b/);
-    if (numMatch) {
-      const val = parseInt(numMatch[0], 10);
-      if (Number.isFinite(val) && val > 0) return val;
-    }
-
-    // 2. Vernacular exact/common amount phrases (longest first)
-    const vernacularAmountPhrases = [
-      // 47,000
-      ["നാല്പത്തിയേഴായിരം", 47000], ["നാൽപ്പത്തിയേഴായിരം", 47000], ["നാൽപത്തിയേഴായിരം", 47000],
-      ["സെവൻറി ഫോർ", 74],
-      ["सैंतालीस हजार", 47000], ["सैंतालीस हज़ार", 47000],
-      ["நாற்பத்தேழாயிரம்", 47000], ["நாற்பத்தி ஏழாயிரம்", 47000],
-      // 50,000
-      ["അൻപതിനായിരം", 50000], ["അമ്പതിനായിരം", 50000],
-      ["पचास हजार", 50000], ["पचास हज़ार", 50000],
-      ["ஐம்பதாயிரம்", 50000],
-      // 44,000
-      ["നാൽപ്പത്തിനാലായിരം", 44000], ["നാല്പത്തിനാലായിരം", 44000],
-      ["चवालीस हजार", 44000], ["நாற்பத்தி நாலாயிரம்", 44000],
-      // 24,000 / 25,000 / 96,000 / 1,00,000
-      ["ഇരുപത്തിനാലായിരം", 24000], ["ഇരുപത്തയ്യായിരം", 25000],
-      ["തൊണ്ണൂറ്റാറായിരം", 96000], ["ഒരു ലക്ഷം", 100000],
-      ["चौबीस हजार", 24000], ["पच्चीस हजार", 25000], ["छियानवे हजार", 96000], ["एक लाख", 100000],
-      ["இருபத்தி நான்காயிரம்", 24000], ["இருபத்தைந்தாயிரம்", 25000], ["தொண்ணூற்றாறாயிரம்", 96000], ["ஒரு லட்சம்", 100000],
-      // 450
-      ["നാനൂറ്റമ്പത്", 450], ["നാനൂറ്റി അൻപത്", 450], ["നാനൂറ്റി അമ്പത്", 450],
-      ["चार सौ पचास", 450], ["साढ़े चार सौ", 450],
-      ["நானூற்று ஐம்பது", 450], ["நானூற்றி ஐம்பது", 450],
-      // 300 / 150 / 750
-      ["മുന്നൂറ്", 300], ["तीन सौ", 300], ["முன்னூறு", 300],
-      ["നൂറ്റമ്പത്", 150], ["एक सौ पचास", 150], ["डेढ़ सौ", 150], ["நூற்று ஐம்பது", 150],
-      ["എഴുന്നൂറ്റമ്പത്", 750], ["सात सौ पचास", 750], ["எழுநூற்று ஐம்பது", 750]
-    ];
-
-    for (const [phrase, amount] of vernacularAmountPhrases) {
-      if (lower.includes(phrase)) return amount;
-    }
-
-    // 3. Full English spoken number parser up to crores/lakhs/thousands (e.g. "forty seven thousand", "four hundred fifty")
-    const enTokens = lower
-      .replace(/rupees?|rs\.?/g, ' ')
-      .replace(/-/g, ' ')
-      .split(/[^a-z0-9]+/)
-      .filter(Boolean);
-
+    // 4. Segmented English multi-word numbers (each phrase flushed cleanly on boundary non-number words)
+    const cleanEn = working.replace(/rupees?|per day|daily|monthly|late fee|penalty/gi, ' | ');
+    const tokens = cleanEn.split(/([^a-z0-9]+)/).filter(t => t && t.trim());
     const EN_SCALES = { "hundred": 100, "thousand": 1000, "lakh": 100000, "lakhs": 100000 };
     let total = 0;
     let current = 0;
     let sawWordNum = false;
 
-    for (const w of enTokens) {
-      if (w === 'and' && sawWordNum) continue;
-      if (EN_UNITS[w] !== undefined) {
-        current += EN_UNITS[w];
-        sawWordNum = true;
-      } else if (EN_TENS[w] !== undefined) {
-        current += EN_TENS[w];
-        sawWordNum = true;
-      } else if (w === 'hundred') {
-        current = (current || 1) * 100;
-        sawWordNum = true;
-      } else if (EN_SCALES[w]) {
-        total += (current || 1) * EN_SCALES[w];
-        current = 0;
-        sawWordNum = true;
-      } else if (/^\d+$/.test(w)) {
-        current += parseInt(w, 10);
-        sawWordNum = true;
-      }
+    function flushEnSpan() {
+      const val = total + current;
+      if (sawWordNum && val > 0) found.add(val);
+      total = 0;
+      current = 0;
+      sawWordNum = false;
     }
 
-    const computed = total + current;
-    return (sawWordNum && computed > 0) ? computed : null;
+    for (const rawTok of tokens) {
+      const w = rawTok.trim().toLowerCase();
+      if (!w) continue;
+      if (w === 'and' && sawWordNum) continue;
+      if (/^[a-z]+$/.test(w)) {
+        if (EN_UNITS[w] !== undefined) {
+          current += EN_UNITS[w];
+          sawWordNum = true;
+        } else if (EN_TENS[w] !== undefined) {
+          current += EN_TENS[w];
+          sawWordNum = true;
+        } else if (EN_SCALES[w]) {
+          total += (current || 1) * EN_SCALES[w];
+          current = 0;
+          sawWordNum = true;
+        } else {
+          flushEnSpan();
+        }
+      } else {
+        flushEnSpan();
+      }
+    }
+    flushEnSpan();
+
+    return Array.from(found);
+  }
+
+  /**
+   * Parse a single spoken rupee amount for Screen 4 single-question teach-back (deterministic)
+   * @param {string} text
+   * @returns {number|null}
+   */
+  function parseSpokenAmount(text) {
+    const all = extractAllSpokenAmounts(text);
+    return all.length > 0 ? all[0] : null;
+  }
+
+  /**
+   * Open-Ended 1-Sentence Spoken Teach-Back Evaluator
+   * Evaluates 3 core KFS facts in a single free-form utterance:
+   * net_disbursed (e.g. 47000), monthly_emi (4600), late_fee_per_day (150).
+   * Re-explains ONLY missed facts with zero false passes.
+   */
+  function parseTeachBackSummary(text, kfsOverride = null, langCode = "en") {
+    const kfs = resolveKfs(kfsOverride);
+    const raw = String(text || '').trim();
+    const amounts = extractAllSpokenAmounts(raw);
+    const amountSet = new Set(amounts);
+
+    const netPassed = amountSet.has(kfs.net_disbursed);
+    const emiPassed = amountSet.has(kfs.monthly_emi);
+    const latePassed = amountSet.has(kfs.late_fee_per_day);
+
+    const checks = {
+      net_disbursed: {
+        key: 'net_disbursed',
+        label: 'Net Cash in Bank',
+        expected: kfs.net_disbursed,
+        formattedExpected: fmtRupees(kfs.net_disbursed),
+        passed: netPassed
+      },
+      monthly_emi: {
+        key: 'monthly_emi',
+        label: 'Monthly EMI',
+        expected: kfs.monthly_emi,
+        formattedExpected: fmtRupees(kfs.monthly_emi),
+        passed: emiPassed
+      },
+      late_fee_per_day: {
+        key: 'late_fee_per_day',
+        label: 'Daily Late Fee',
+        expected: kfs.late_fee_per_day,
+        formattedExpected: `${fmtRupees(kfs.late_fee_per_day)}/day`,
+        passed: latePassed
+      }
+    };
+
+    const missedFacts = ['net_disbursed', 'monthly_emi', 'late_fee_per_day'].filter(k => !checks[k].passed);
+    const matchedCount = 3 - missedFacts.length;
+    const allPassed = missedFacts.length === 0;
+
+    const missedExplanations = missedFacts.map(key => {
+      if (key === 'net_disbursed') {
+        if (langCode === 'ml') return `ബാങ്കിൽ എത്തുന്ന തുക ${fmtRupees(kfs.net_disbursed)} ആണ്.`;
+        if (langCode === 'hi') return `खाते में आने वाली शुद्ध राशि ${fmtRupees(kfs.net_disbursed)} है।`;
+        if (langCode === 'ta') return `வங்கியில் வரும் நிகரத் தொகை ${fmtRupees(kfs.net_disbursed)} ஆகும்.`;
+        return `Actual cash reaching your bank today is ${fmtRupees(kfs.net_disbursed)} (after ${fmtRupees(kfs.processing_fee)} fee).`;
+      }
+      if (key === 'monthly_emi') {
+        if (langCode === 'ml') return `പ്രതിമാസ തവണ ${fmtRupees(kfs.monthly_emi)} ആണ്.`;
+        if (langCode === 'hi') return `मासिक किस्त ${fmtRupees(kfs.monthly_emi)} है।`;
+        if (langCode === 'ta') return `மாதத் தவணை ${fmtRupees(kfs.monthly_emi)} ஆகும்.`;
+        return `Monthly EMI is ${fmtRupees(kfs.monthly_emi)} for ${kfs.tenure_months} months.`;
+      }
+      if (langCode === 'ml') return `വൈകിയാൽ പിഴ ദിവസേന ${fmtRupees(kfs.late_fee_per_day)} ആണ്.`;
+      if (langCode === 'hi') return `देरी होने पर विलंब शुल्क ${fmtRupees(kfs.late_fee_per_day)} प्रति दिन है।`;
+      if (langCode === 'ta') return `தாமத அபராதம் நாள் ஒன்றுக்கு ${fmtRupees(kfs.late_fee_per_day)} ஆகும்.`;
+      return `Late fee penalty is ${fmtRupees(kfs.late_fee_per_day)} per day (non-capitalized).`;
+    });
+
+    const feedbackText = allPassed
+      ? `All 3 core KFS facts confirmed (${fmtRupees(kfs.net_disbursed)} net, ${fmtRupees(kfs.monthly_emi)} EMI, ${fmtRupees(kfs.late_fee_per_day)}/day late fee).`
+      : `Please note the missed fact(s): ${missedExplanations.join(' ')}`;
+
+    return {
+      transcript: raw,
+      extracted_amounts: amounts,
+      checks: checks,
+      matched_count: matchedCount,
+      total_checks: 3,
+      missed_facts: missedFacts,
+      missed_explanations: missedExplanations,
+      all_passed: allPassed,
+      feedback_text: feedbackText
+    };
   }
 
   /**
@@ -1357,7 +1470,9 @@
   const exported = {
     processQuery: processQuery,
     extractDays: extractDays,
+    extractAllSpokenAmounts: extractAllSpokenAmounts,
     parseSpokenAmount: parseSpokenAmount,
+    parseTeachBackSummary: parseTeachBackSummary,
     ML_DAY_WORDS: ML_DAY_WORDS,
     ML_FEE_WORDS: ML_FEE_WORDS,
     TA_DAY_WORDS: TA_DAY_WORDS,

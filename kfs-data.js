@@ -42,6 +42,11 @@ const LENDER_KFS_DATA = Object.freeze({
   disbursal_bank_account: "State Bank of India (A/C ending in 4921)",
   disbursal_mode: "Instant IMPS / NEFT",
   direct_bank_disbursal_verified: true,
+  cims_dla_verified: true,
+  penal_charges_capitalized: false,
+  recovery_hours_compliant: true,
+  dpdp_consent_revocable: true,
+  rbios_30_day_sla: true,
   grievance_redressal_officer: Object.freeze({
     name: "Meera Menon",
     designation: "Principal Nodal / Grievance Redressal Officer (GRO)",
@@ -191,6 +196,11 @@ function normalizeKFS(raw) {
     disbursal_bank_account: String(raw.disbursal_bank_account || LENDER_KFS_DATA.disbursal_bank_account),
     disbursal_mode: String(raw.disbursal_mode || LENDER_KFS_DATA.disbursal_mode),
     direct_bank_disbursal_verified: raw.direct_bank_disbursal_verified !== false,
+    cims_dla_verified: raw.cims_dla_verified !== false,
+    penal_charges_capitalized: Boolean(raw.penal_charges_capitalized === true),
+    recovery_hours_compliant: raw.recovery_hours_compliant !== false,
+    dpdp_consent_revocable: raw.dpdp_consent_revocable !== false,
+    rbios_30_day_sla: raw.rbios_30_day_sla !== false,
     grievance_redressal_officer: Object.freeze({
       name: String(rawGro.name || LENDER_KFS_DATA.grievance_redressal_officer.name),
       designation: String(rawGro.designation || LENDER_KFS_DATA.grievance_redressal_officer.designation),
@@ -396,6 +406,167 @@ function calculateLoanSummary(kfs) {
 }
 
 /**
+ * 12-Point Deterministic RBI & DPDP 2025 Compliance Firewall
+ * Evaluates verified or scanned KFS JSON across RBI/2024-25/18, Digital Lending Directions 2025,
+ * RBI/2023-24/53, MFI Directions 2022, and DPDP Rules 2025.
+ * @param {Object} [kfs]
+ * @param {Object} [options]
+ * @returns {Object}
+ */
+function evaluateRbiComplianceFirewall(kfs, options = {}) {
+  const active = kfs || getActiveKFS();
+  const summary = calculateLoanSummary(active);
+  const foir = calculateFOIR(active, options.monthlyIncomeOverride, options.existingEmisOverride);
+  const aprDiff = (summary.printed_apr_percent !== null && summary.effective_apr_percent > 0)
+    ? Number((summary.effective_apr_percent - summary.printed_apr_percent).toFixed(2))
+    : 0;
+  const expectedNet = Math.max(0, active.loan_amount - active.processing_fee);
+  const netMatches = Math.abs((active.net_disbursed || 0) - expectedNet) <= 1;
+  const validityDays = Number(active.kfs_validity_working_days || 0);
+  const coolingDays = Number(active.cooling_off_days || 0);
+  const annualIncome = (foir.declared_monthly_income || 0) * 12;
+  const gro = active.grievance_redressal_officer || {};
+
+  const checks = [
+    {
+      id: 'annex_a_proposal_id',
+      rule_code: 'RBI/2024-25/18',
+      regulation: 'KFS Circular Apr 15, 2024 (Annex A)',
+      title: 'Annex A KFS & Unique Proposal ID',
+      status: (active.unique_proposal_id && active.lender_rbi_registration) ? 'PASS' : 'FAIL',
+      detail: active.unique_proposal_id
+        ? `Proposal ${active.unique_proposal_id} under ${active.lender_rbi_registration || 'RE'}.`
+        : 'Missing unique_proposal_id or RBI Registration.'
+    },
+    {
+      id: 'kfs_validity_window',
+      rule_code: 'RBI/2024-25/18',
+      regulation: 'KFS Circular Apr 15, 2024',
+      title: 'KFS Validity Window (>=3 Working Days)',
+      status: validityDays >= 3 ? 'PASS' : (validityDays >= 1 ? 'WARNING' : 'FAIL'),
+      detail: `Disclosed validity: ${validityDays} working day(s).`
+    },
+    {
+      id: 'irr_apr_mismatch',
+      rule_code: 'RBI/2024-25/18',
+      regulation: 'KFS Circular Apr 15, 2024',
+      title: 'All-Inclusive IRR APR Disclosure Check',
+      status: summary.apr_mismatch_warning ? (aprDiff > 5 ? 'FAIL' : 'WARNING') : 'PASS',
+      detail: summary.apr_mismatch_warning
+        ? `Printed ${active.annual_percentage_rate} vs True IRR ${summary.effective_apr_formatted} (${aprDiff}% gap due to ${formatRupees(active.processing_fee)} fee).`
+        : `Printed APR matches IRR (${summary.effective_apr_formatted}).`
+    },
+    {
+      id: 'upfront_fee_net_math',
+      rule_code: 'RBI/2024-25/18',
+      regulation: 'KFS Circular Apr 15, 2024',
+      title: 'Net Disbursed Arithmetic Consistency',
+      status: netMatches ? 'PASS' : 'FAIL',
+      detail: netMatches
+        ? `${formatRupees(active.loan_amount)} - ${formatRupees(active.processing_fee)} = ${formatRupees(active.net_disbursed)} verified.`
+        : `Discrepancy: ${formatRupees(active.loan_amount)} - ${formatRupees(active.processing_fee)} != ${formatRupees(active.net_disbursed)}.`
+    },
+    {
+      id: 'cooling_off_window',
+      rule_code: 'DLD-2025',
+      regulation: 'Digital Lending Directions, 2025',
+      title: 'Cooling-Off Exit Window (>=1 Day)',
+      status: coolingDays >= 1 ? 'PASS' : 'FAIL',
+      detail: coolingDays >= 1
+        ? `${coolingDays}-day cooling-off exit allowed with ₹0 penalty.`
+        : 'Missing cooling-off lookback window.'
+    },
+    {
+      id: 'mfi_foreclosure_zero',
+      rule_code: 'DLD-2025',
+      regulation: 'Digital Lending Directions, 2025',
+      title: 'Zero Prepayment / Foreclosure Penalty',
+      status: Number(active.foreclosure_charge || 0) === 0 ? 'PASS' : 'WARNING',
+      detail: Number(active.foreclosure_charge || 0) === 0
+        ? '₹0 foreclosure fee confirmed.'
+        : `Foreclosure charge of ${formatRupees(active.foreclosure_charge)} disclosed (restricted for individual/MFI borrowers).`
+    },
+    {
+      id: 'penal_non_capitalized',
+      rule_code: 'RBI/2023-24/53',
+      regulation: 'Fair Lending Practice - Penal Charges',
+      title: 'Penal Charges Non-Capitalized',
+      status: active.penal_charges_capitalized === true ? 'FAIL' : 'PASS',
+      detail: active.penal_charges_capitalized === true
+        ? 'Non-compliant: penal charges marked as capitalized/compounded.'
+        : `${formatRupees(active.late_fee_per_day)}/day penal charge is non-capitalized & uncompounded.`
+    },
+    {
+      id: 'direct_bank_and_cims_dla',
+      rule_code: 'DLD-2025',
+      regulation: 'Digital Lending Directions, 2025',
+      title: 'Direct RE Bank Flow & CIMS DLA Check',
+      status: (active.direct_bank_disbursal_verified !== false && active.cims_dla_verified !== false) ? 'PASS' : 'FAIL',
+      detail: (active.direct_bank_disbursal_verified !== false && active.cims_dla_verified !== false)
+        ? `Direct bank flow verified (${active.disbursal_mode || 'IMPS/NEFT'}) & CIMS DLA listed.`
+        : 'Direct RE bank disbursal or CIMS DLA flag unverified.'
+    },
+    {
+      id: 'foir_50_cap',
+      rule_code: 'MFI-2022',
+      regulation: 'MFI Directions, 2022',
+      title: '50% FOIR Debt-Burden Limit',
+      status: foir.foir_percent === null
+        ? 'WARNING'
+        : (foir.exceeds_50_percent ? (foir.foir_percent > 60 ? 'FAIL' : 'WARNING') : 'PASS'),
+      detail: foir.foir_percent !== null
+        ? `FOIR ${foir.foir_percent}% (${formatRupees(foir.total_monthly_obligations)}/mo on ${formatRupees(foir.declared_monthly_income)} income).`
+        : 'Declared monthly income missing for FOIR verification.'
+    },
+    {
+      id: 'mfi_3l_household_income',
+      rule_code: 'MFI-2022',
+      regulation: 'MFI Directions, 2022',
+      title: '₹3,00,000 Annual MFI Household Income Cap',
+      status: annualIncome <= 0 ? 'WARNING' : (annualIncome <= 300000 ? 'PASS' : 'WARNING'),
+      detail: annualIncome > 0
+        ? `Declared annual income ${formatRupees(annualIncome)} (${annualIncome <= 300000 ? 'within ₹3L collateral-free MFI cap' : 'exceeds ₹3L MFI microfinance threshold'}).`
+        : 'Annual household income not declared.'
+    },
+    {
+      id: 'gro_and_rbios_sla',
+      rule_code: 'DLD-2025',
+      regulation: 'Digital Lending Directions, 2025',
+      title: 'Dedicated GRO & 30-Day RB-IOS SLA',
+      status: (gro.name && gro.phone && active.rbios_30_day_sla !== false) ? 'PASS' : 'FAIL',
+      detail: (gro.name && gro.phone && active.rbios_30_day_sla !== false)
+        ? `GRO: ${gro.name} (${gro.phone}) with 30-day RB-IOS escalation.`
+        : 'Incomplete GRO details or RB-IOS 30-day SLA missing.'
+    },
+    {
+      id: 'recovery_hours_dpdp_consent',
+      rule_code: 'DPDP-2025',
+      regulation: 'DPDP Rules, 2025 & Fair Recovery',
+      title: '8 AM–7 PM Recovery Hours & Revocable Consent',
+      status: (active.recovery_hours_compliant !== false && active.dpdp_consent_revocable !== false) ? 'PASS' : 'FAIL',
+      detail: (active.recovery_hours_compliant !== false && active.dpdp_consent_revocable !== false)
+        ? 'Recovery contact restricted to 8 AM–7 PM; DPDP consent revocable & PII redacted.'
+        : 'Recovery timing or DPDP revocable consent flag non-compliant.'
+    }
+  ];
+
+  const passCount = checks.filter(c => c.status === 'PASS').length;
+  const warningCount = checks.filter(c => c.status === 'WARNING').length;
+  const failCount = checks.filter(c => c.status === 'FAIL').length;
+
+  return {
+    loan_id: active.loan_id,
+    unique_proposal_id: active.unique_proposal_id || null,
+    overall_status: failCount > 0 ? 'FAIL' : (warningCount > 0 ? 'WARNING' : 'PASS'),
+    total_checks: checks.length,
+    pass_count: passCount,
+    warning_count: warningCount,
+    fail_count: failCount,
+    checks: checks
+  };
+}
+
+/**
  * Pure-JS UTF-8 + FIPS 180-4 SHA-256 fallback (exact match to crypto.subtle.digest)
  */
 function utf8Bytes(str) {
@@ -500,6 +671,7 @@ if (typeof window !== 'undefined') {
   window.calculateLateFee = calculateLateFee;
   window.calculateCoolingOffPayoff = calculateCoolingOffPayoff;
   window.calculateLoanSummary = calculateLoanSummary;
+  window.evaluateRbiComplianceFirewall = evaluateRbiComplianceFirewall;
   window.canonicalRecordPayload = canonicalRecordPayload;
   window.computeRecordChecksumAsync = computeRecordChecksumAsync;
   window.computeRecordChecksumSync = computeRecordChecksumSync;
@@ -519,6 +691,7 @@ if (typeof module !== 'undefined' && module.exports) {
     calculateLateFee,
     calculateCoolingOffPayoff,
     calculateLoanSummary,
+    evaluateRbiComplianceFirewall,
     sha256HexSync,
     canonicalRecordPayload,
     computeRecordChecksumAsync,
