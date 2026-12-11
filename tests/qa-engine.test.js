@@ -411,7 +411,25 @@ test('Server /api/tts validates inputs & serves LRU cache; /api/transcribe falls
     const ttsHit = await fetch(`${base}/api/tts?lang=ml&q=${encodeURIComponent('നമസ്കാരം')}`);
     assert.equal(ttsHit.status, 200);
     assert.equal(ttsHit.headers.get('x-tts-cache'), 'HIT');
+    assert.equal(ttsHit.headers.get('accept-ranges'), 'bytes');
     assert.equal(ttsUpstreamCalls, 1); // Did not call upstream again!
+
+    // /api/tts Range request support for mobile Safari / WebKit <audio>
+    const expectedFull = Buffer.from(`MP3-ml-നമസ്കാരം`);
+    const ttsRange = await fetch(`${base}/api/tts?lang=ml&q=${encodeURIComponent('നമസ്കാരം')}`, {
+      headers: { Range: 'bytes=0-9' }
+    });
+    assert.equal(ttsRange.status, 206);
+    assert.equal(ttsRange.headers.get('accept-ranges'), 'bytes');
+    assert.equal(ttsRange.headers.get('content-range'), `bytes 0-9/${expectedFull.length}`);
+    const rangeBuf = Buffer.from(await ttsRange.arrayBuffer());
+    assert.equal(rangeBuf.length, 10);
+    assert.equal(rangeBuf.toString('utf8'), expectedFull.subarray(0, 10).toString('utf8'));
+
+    const badRange = await fetch(`${base}/api/tts?lang=ml&q=${encodeURIComponent('നമസ്കാരം')}`, {
+      headers: { Range: 'bytes=9999-10005' }
+    });
+    assert.equal(badRange.status, 416);
 
     // /api/transcribe zero-key graceful fallback
     const trRes = await fetch(`${base}/api/transcribe?lang=ml`, {
@@ -512,6 +530,97 @@ test('Server /api/tts validates inputs & serves LRU cache; /api/transcribe falls
     assert.equal(goodJson.hallucination_guard_triggered, false);
   } finally {
     srv2.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+// =========================================================================
+// 9. FOIR Debt-Burden Alert, RBI Privacy/Recovery/CIBIL FAQs & QR Receipt
+// =========================================================================
+test('FOIR 50% Debt-Burden Alert, Privacy/Recovery/CIBIL FAQs, and QR Take-Home Receipt endpoints', async () => {
+  kfsData.setActiveKFS(kfsData.LENDER_KFS_DATA);
+
+  // Radhika Nair: 4600 / 15000 = 30.67% (within 50% limit)
+  const radhikaFoir = kfsData.calculateFOIR(kfsData.LENDER_KFS_DATA);
+  assert.equal(radhikaFoir.foir_percent, 30.67);
+  assert.equal(radhikaFoir.exceeds_50_percent, false);
+
+  // Override income to ₹8,000 => 4600 / 8000 = 57.5% (>50% Alert!)
+  const alertFoir = kfsData.calculateFOIR(kfsData.LENDER_KFS_DATA, 8000, 0);
+  assert.equal(alertFoir.foir_percent, 57.5);
+  assert.equal(alertFoir.exceeds_50_percent, true);
+  assert.match(alertFoir.alert_message, /50% FOIR Debt-Burden Alert/);
+
+  // New deterministic RBI FAQs
+  const privacy = QAEngine.processQuery('Will the loan app read my contacts or gallery photos privacy?', 'en');
+  assert.equal(privacy.handler, 'APPROVED_FAQ_LOOKUP');
+  assert.equal(privacy.matched_intent, 'rbi_privacy_inquiry');
+  assert.match(privacy.display_text, /contacts, call logs/i);
+
+  const recovery = QAEngine.processQuery('When can recovery agents call me without harassment?', 'en');
+  assert.equal(recovery.handler, 'APPROVED_FAQ_LOOKUP');
+  assert.equal(recovery.matched_intent, 'recovery_agent_inquiry');
+  assert.match(recovery.display_text, /8:00 AM and 7:00 PM/i);
+
+  const cibil = QAEngine.processQuery('How does late EMI affect my CIBIL credit score?', 'en');
+  assert.equal(cibil.handler, 'APPROVED_FAQ_LOOKUP');
+  assert.equal(cibil.matched_intent, 'cibil_reporting_inquiry');
+  assert.match(cibil.display_text, /CIBIL/i);
+
+  const foirQ = QAEngine.processQuery('What is my FOIR debt burden?', 'en');
+  assert.equal(foirQ.handler, 'APPROVED_FAQ_LOOKUP');
+  assert.equal(foirQ.matched_intent, 'foir_debt_burden_inquiry');
+
+  // QR Code SVG & Take-Home Receipt HTTP endpoints
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kfs-vaani-receipt-'));
+  const app = createApp({ dataDir: tmpDir });
+  const srv = await new Promise(resolve => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+
+  try {
+    const base = `http://127.0.0.1:${srv.address().port}`;
+    const sid = 'KFS-VNI-QR-TEST';
+
+    // Missing receipt -> 404 HTML
+    const missing = await fetch(`${base}/receipt/${sid}`);
+    assert.equal(missing.status, 404);
+
+    // Save audit record
+    const rec = appModule.buildFinalRecord({
+      sessionId: sid,
+      consentTimestamp: '2026-12-12T00:00:00.000Z',
+      qaInteractions: [],
+      scenarioState: { q1: { passed: true, attempts: 1 }, q2: { passed: true, attempts: 1 } },
+      humanAgentNeeded: false
+    }, kfsData.LENDER_KFS_DATA);
+    const saveRes = await fetch(`${base}/api/audit`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(rec)
+    });
+    assert.equal(saveRes.status, 201);
+    const saveJson = await saveRes.json();
+    assert.equal(saveJson.receipt_path, `/receipt/${sid}`);
+
+    // QR SVG endpoint
+    const qrRes = await fetch(`${base}/api/qr/${sid}`);
+    assert.equal(qrRes.status, 200);
+    assert.match(qrRes.headers.get('content-type'), /image\/svg\+xml/);
+    const svg = await qrRes.text();
+    assert.match(svg, /<svg[\s>]/);
+
+    // Receipt HTML page
+    const recRes = await fetch(`${base}/receipt/${sid}`);
+    assert.equal(recRes.status, 200);
+    assert.match(recRes.headers.get('content-type'), /text\/html/);
+    const html = await recRes.text();
+    assert.match(html, /KFS Vaani — Borrower Take-Home Receipt/);
+    assert.match(html, /Radhika Nair/);
+    assert.match(html, /47,000/);
+    assert.match(html, /receipt-replay-btn/);
+  } finally {
+    srv.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

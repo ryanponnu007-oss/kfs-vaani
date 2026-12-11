@@ -96,17 +96,24 @@ const AudioEngine = (function() {
     }
 
     try {
+      const lockSession = activeAudioSessionId;
       audio.muted = true;
       audio.src = SILENT_WAV_DATA_URI;
       const p = audio.play();
       if (p && typeof p.then === 'function') {
         p.then(() => {
-          audio.pause();
-          audio.currentTime = 0;
-          audio.muted = false;
           audioUnlocked = true;
+          if (lockSession === activeAudioSessionId && audio.src && audio.src.startsWith('data:audio/wav')) {
+            audio.pause();
+            audio.currentTime = 0;
+            audio.muted = false;
+          } else if (audio.muted) {
+            audio.muted = false;
+          }
         }).catch(() => {
-          audio.muted = false;
+          if (lockSession === activeAudioSessionId) {
+            audio.muted = false;
+          }
         });
       } else {
         audio.muted = false;
@@ -198,43 +205,67 @@ const AudioEngine = (function() {
   /**
    * Splits a long text string cleanly into <= maxLen chunks on sentence/punctuation/word boundaries
    */
-  function splitIntoTtsChunks(text, maxLen = 160) {
-    const clean = String(text || '').trim();
+  function splitIntoTtsChunks(text, maxLen = 150) {
+    const clean = String(text || '').replace(/\s+/g, ' ').trim();
     if (!clean) return [];
     if (clean.length <= maxLen) return [clean];
 
-    const rawParts = clean.split(/([.!?।,\n;]+)/);
-    const chunks = [];
-    let current = '';
+    function splitByBoundary(str, regex) {
+      const raw = str.split(regex);
+      const out = [];
+      for (let i = 0; i < raw.length; i += 2) {
+        const piece = ((raw[i] || '') + (raw[i + 1] || '')).trim();
+        if (piece) out.push(piece);
+      }
+      return out.length ? out : [str];
+    }
 
-    for (let i = 0; i < rawParts.length; i++) {
-      const part = rawParts[i];
-      if (!part) continue;
-      if ((current + part).length <= maxLen) {
-        current += part;
-      } else {
-        if (current.trim()) chunks.push(current.trim());
-        if (part.length > maxLen) {
-          // Word-wrap long segment
-          const words = part.trim().split(/\s+/);
-          let line = '';
-          for (const w of words) {
-            if ((line + ' ' + w).trim().length <= maxLen) {
-              line = (line + ' ' + w).trim();
-            } else {
-              if (line) chunks.push(line);
-              line = w.length > maxLen ? w.slice(0, maxLen) : w;
-            }
-          }
-          current = line;
+    function wordWrapSegment(seg) {
+      const words = seg.trim().split(/\s+/);
+      const lines = [];
+      let line = '';
+      for (const w of words) {
+        if ((line + ' ' + w).trim().length <= maxLen) {
+          line = (line + ' ' + w).trim();
         } else {
-          current = part;
+          if (line) lines.push(line);
+          line = w.length > maxLen ? w.slice(0, maxLen) : w;
+        }
+      }
+      if (line) lines.push(line);
+      return lines;
+    }
+
+    const sentences = splitByBoundary(clean, /([.!?।\n]+)/);
+    const fineSegments = [];
+    for (const sentence of sentences) {
+      if (sentence.length <= maxLen) {
+        fineSegments.push(sentence);
+      } else {
+        const clauses = splitByBoundary(sentence, /([,;]+)/);
+        for (const clause of clauses) {
+          if (clause.length <= maxLen) {
+            fineSegments.push(clause);
+          } else {
+            fineSegments.push(...wordWrapSegment(clause));
+          }
         }
       }
     }
-    if (current.trim()) {
-      chunks.push(current.trim());
+
+    const chunks = [];
+    let current = '';
+    for (const seg of fineSegments) {
+      if (!current) {
+        current = seg;
+      } else if ((current + ' ' + seg).length <= maxLen) {
+        current += ' ' + seg;
+      } else {
+        chunks.push(current);
+        current = seg;
+      }
     }
+    if (current) chunks.push(current);
 
     return chunks.length ? chunks : [clean.slice(0, maxLen)];
   }
@@ -294,15 +325,15 @@ const AudioEngine = (function() {
   /**
    * Play TTS through same-origin /api/tts endpoint using single unlocked sharedAudio element
    */
-  function playSameOriginTts(fullText, ttsLang, onStart, onEnd) {
+  function playSameOriginTts(fullText, ttsLang, onStart, onEnd, options = {}) {
     const audio = ensureSharedAudio();
     if (!audio || (typeof window !== 'undefined' && window.location && window.location.protocol === 'file:')) {
-      handleAudioUnavailable(fullText, ttsLang, onStart, onEnd);
+      handleAudioUnavailable(fullText, ttsLang, onStart, onEnd, options);
       return;
     }
 
     const sessionId = activeAudioSessionId;
-    const chunks = splitIntoTtsChunks(fullText, 180);
+    const chunks = splitIntoTtsChunks(fullText, 150);
     let chunkIndex = 0;
 
     if (typeof window !== 'undefined' && typeof window.logInspectorEvent === 'function') {
@@ -350,19 +381,18 @@ const AudioEngine = (function() {
         if (sessionId !== activeAudioSessionId) return;
         audio.onended = null;
         audio.onerror = null;
-        handleAudioUnavailable(fullText, ttsLang, onStart, onEnd);
+        handleAudioUnavailable(fullText, ttsLang, onStart, onEnd, options);
       };
 
       audio.muted = false;
       audio.src = ttsUrl;
-      audio.load();
       const playPromise = audio.play();
       if (playPromise && typeof playPromise.catch === 'function') {
         playPromise.catch(() => {
           if (sessionId !== activeAudioSessionId) return;
           audio.onended = null;
           audio.onerror = null;
-          handleAudioUnavailable(fullText, ttsLang, onStart, onEnd);
+          handleAudioUnavailable(fullText, ttsLang, onStart, onEnd, options);
         });
       }
     }
@@ -374,12 +404,13 @@ const AudioEngine = (function() {
    * Handle missing server TTS: ONLY use native OS Web Speech if a true native voice exists;
    * NEVER pass non-Latin script (ml, ta, hi) to an English SAPI voice!
    */
-  function handleAudioUnavailable(fullText, langPrefix, onStart, onEnd) {
+  function handleAudioUnavailable(fullText, langPrefix, onStart, onEnd, options = {}) {
     const langCode = `${langPrefix}-IN`;
     const voiceInfo = synth ? findVoiceForLang(langCode) : null;
+    const canFallbackToWebSpeech = synth && voiceInfo && (voiceInfo.isNative || langPrefix === 'en');
 
-    if (synth && voiceInfo && voiceInfo.isNative) {
-      speakWithChunkedWebSpeech(fullText, langCode, voiceInfo, onStart, onEnd);
+    if (canFallbackToWebSpeech) {
+      speakWithChunkedWebSpeech(fullText, langCode, voiceInfo, onStart, onEnd, options);
       return;
     }
 
@@ -396,11 +427,11 @@ const AudioEngine = (function() {
   }
 
   /**
-   * Desktop Chrome safe Web Speech playback:
+   * Desktop Chrome safe Web Speech fallback playback:
    * - Splits text into <= 160-char chunks so Chrome never freezes mid-sentence
-   * - Enforces 60ms delay after synth.cancel() before synth.speak()
+   * - Applies 60ms delay only after synth.cancel() when speech was active
    */
-  function speakWithChunkedWebSpeech(text, langCode, voiceInfo, onStart, onEnd) {
+  function speakWithChunkedWebSpeech(text, langCode, voiceInfo, onStart, onEnd, options = {}) {
     const sessionId = activeAudioSessionId;
     const chunks = splitIntoTtsChunks(text, 160);
     let idx = 0;
@@ -430,8 +461,8 @@ const AudioEngine = (function() {
       const chunk = chunks[idx++];
       const utterance = new SpeechSynthesisUtterance(chunk);
       currentUtterance = utterance;
-      utterance.lang = langCode;
-      utterance.rate = 0.95;
+      utterance.lang = (voiceInfo && voiceInfo.voice && voiceInfo.voice.lang) ? voiceInfo.voice.lang : langCode;
+      utterance.rate = 1.0;
       utterance.pitch = 1.0;
 
       if (voiceInfo && voiceInfo.voice) {
@@ -446,13 +477,7 @@ const AudioEngine = (function() {
       utterance.onerror = function() {
         if (sessionId !== activeAudioSessionId) return;
         currentUtterance = null;
-        const langPrefix = (langCode || 'en').split('-')[0].toLowerCase();
-        // If English Web Speech fails, show captions; never crash
-        if (langPrefix === 'en') {
-          simulateCaptions(text, onEnd, 'Audio unavailable — showing live captions');
-        } else {
-          playSameOriginTts(text, langPrefix, onStart, onEnd);
-        }
+        simulateCaptions(text, onEnd, 'Audio unavailable — showing live captions');
       };
 
       try {
@@ -463,19 +488,23 @@ const AudioEngine = (function() {
       }
     }
 
-    // Required 60ms Chrome SpeechSynthesis cancel -> speak cooldown
-    activeSpeakDelayTimer = setTimeout(() => {
-      activeSpeakDelayTimer = null;
-      if (sessionId === activeAudioSessionId) {
-        speakNext();
-      }
-    }, 60);
+    if (options && options.synthWasActive) {
+      activeSpeakDelayTimer = setTimeout(() => {
+        activeSpeakDelayTimer = null;
+        if (sessionId === activeAudioSessionId) {
+          speakNext();
+        }
+      }, 60);
+    } else {
+      speakNext();
+    }
   }
 
   /**
    * Speak a text string with live caption updates and universal cross-browser fallback
    */
   function speak(text, langCode = 'en-IN', onStart = null, onEnd = null) {
+    const synthWasActive = Boolean(synth && (synth.speaking || synth.pending));
     stop();
     const sessionId = activeAudioSessionId;
     const cleanText = String(text || '').trim();
@@ -487,33 +516,32 @@ const AudioEngine = (function() {
       return;
     }
 
-    playTone('start');
-
     const langPrefix = (langCode || 'en').split('-')[0].toLowerCase();
-    const voiceInfo = synth ? findVoiceForLang(langCode) : null;
-    const hasNative = hasNativeVoiceFor(langPrefix);
+    const canUseSameOriginTts = typeof window !== 'undefined' &&
+      window.location &&
+      window.location.protocol !== 'file:' &&
+      Boolean(ensureSharedAudio());
 
-    // Non-English regional languages (ml, ta, hi): prefer native OS voice ONLY if genuinely native;
-    // otherwise ALWAYS route via same-origin /api/tts proxy!
-    if ((langPrefix === 'ml' || langPrefix === 'ta' || langPrefix === 'hi') && !hasNative) {
-      playSameOriginTts(cleanText, langPrefix, onStart, onEnd);
+    // Prefer consistent high-clarity same-origin server TTS across all 4 languages on desktop & mobile
+    // (avoids silent Android/Samsung OS regional stubs and uneven/slowed Windows SAPI English playback)
+    if (canUseSameOriginTts && ['ml', 'ta', 'hi', 'en'].includes(langPrefix)) {
+      playSameOriginTts(cleanText, langPrefix, onStart, onEnd, { synthWasActive });
       return;
     }
 
-    // Even if synth reports a voice, double-check we never send non-Latin script to a non-native English voice
+    const voiceInfo = synth ? findVoiceForLang(langCode) : null;
     if (langPrefix !== 'en' && (!voiceInfo || !voiceInfo.isNative)) {
-      playSameOriginTts(cleanText, langPrefix, onStart, onEnd);
+      handleAudioUnavailable(cleanText, langPrefix, onStart, onEnd, { synthWasActive });
       return;
     }
 
     if (!synth || !voiceInfo) {
-      // Missing browser synth (e.g. headless/browser without voices) -> try /api/tts even for English!
-      playSameOriginTts(cleanText, langPrefix, onStart, onEnd);
+      handleAudioUnavailable(cleanText, langPrefix, onStart, onEnd, { synthWasActive });
       return;
     }
 
     if (sessionId === activeAudioSessionId) {
-      speakWithChunkedWebSpeech(cleanText, langCode, voiceInfo, onStart, onEnd);
+      speakWithChunkedWebSpeech(cleanText, langCode, voiceInfo, onStart, onEnd, { synthWasActive });
     }
   }
 

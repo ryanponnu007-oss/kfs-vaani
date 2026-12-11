@@ -74,6 +74,28 @@
     };
   }
 
+  function calcFoir(kfs) {
+    if (typeof kfsLib.calculateFOIR === 'function') {
+      return kfsLib.calculateFOIR(kfs);
+    }
+    const income = Number(kfs.declared_monthly_income || 15000);
+    const existing = Number(kfs.existing_monthly_emis || 0);
+    const total = existing + kfs.monthly_emi;
+    const pct = income > 0 ? Number(((total / income) * 100).toFixed(2)) : null;
+    return {
+      declared_monthly_income: income,
+      existing_monthly_emis: existing,
+      new_loan_emi: kfs.monthly_emi,
+      total_monthly_obligations: total,
+      foir_percent: pct,
+      rbi_foir_cap_percent: 50,
+      exceeds_50_percent: pct !== null && pct > 50,
+      alert_message: pct !== null && pct > 50
+        ? `50% FOIR Debt-Burden Alert: ${fmtRupees(total)}/mo equals ${pct}% of ${fmtRupees(income)} income.`
+        : null
+    };
+  }
+
   // Malayalam day words mapping (preserved exact entries + extended)
   const ML_DAY_WORDS = {
     1: "ഒരു",
@@ -518,13 +540,21 @@
     ];
     const genericDayTokens = ["ദിവസം", "दिन", "நாட்கள்", "divasam", "din", "days"];
 
+    const hasCibilOrRegulatoryTopic = [
+      "cibil", "credit score", "credit bureau", "credit report", "experian", "equifax", "crif",
+      "privacy", "snooping", "contacts", "gallery", "photos", "recovery", "harass", "foir",
+      "സിബിൽ", "സ്വകാര്യത", "റിക്കവറി", "सिबिल", "निजता", "रिकवरी", "சிபில்", "தனியுரிமை", "வசூல்"
+    ].some(kw => (/^[a-z\s]+$/.test(kw) ? matchKeyword(query, kw) : query.includes(kw)));
+
     const hasExplicitLate =
-      strictLateAscii.some(kw => matchKeyword(query, kw)) ||
-      unicodeLateKeywords.some(kw => query.includes(kw));
+      !hasCibilOrRegulatoryTopic &&
+      (strictLateAscii.some(kw => matchKeyword(query, kw)) ||
+      unicodeLateKeywords.some(kw => query.includes(kw)));
 
     const hasDayWithLateContext =
       !hasCoolingIntent &&
       !hasForeclosureIntent &&
+      !hasCibilOrRegulatoryTopic &&
       genericDayTokens.some(kw => (/^[a-z]+$/.test(kw) ? matchKeyword(query, kw) : query.includes(kw))) &&
       (extractDays(query) !== null || query.includes("fee") || query.includes("ഫീസ്") || query.includes("शुल्क"));
 
@@ -1057,7 +1087,183 @@
       };
     }
 
-    // 8. Check Intent: Monthly EMI & Total Repayable
+    // 8. Check Intent: RBI Anti-Snooping Data Privacy Protection
+    const privacyKeywords = [
+      "privacy", "snooping", "anti-snooping", "contacts", "call log", "call logs",
+      "gallery", "photos", "phone data", "personal data", "delete data", "revoke consent",
+      "app permission", "permissions",
+      "സ്വകാര്യത", "കോൺടാക്റ്റുകൾ", "ഗാലറി",
+      "निजता", "कॉन्टैक्ट्स", "फोटो", "गैलरी",
+      "தனியுரிமை", "தொடர்புகள்", "புகைப்படம்"
+    ];
+    if (privacyKeywords.some(kw => (/^[a-z\s-]+$/.test(kw) ? matchKeyword(query, kw) : query.includes(kw)))) {
+      let headline = "RBI Anti-Snooping Privacy Protection";
+      let displayText = "Under RBI Digital Lending Directions 2025, loan apps are strictly prohibited from accessing your mobile contacts, call logs, photos/gallery, or files. Only explicit one-time KYC/voice consent is permitted, and you can revoke consent or request data deletion via the GRO.";
+      let spokenText = "Under RBI rules, the lender app cannot access your phone contacts, call logs, or gallery photos. Only explicit voice or KYC consent is allowed.";
+
+      if (langCode === "ml") {
+        headline = "RBI ഡാറ്റാ സ്വകാര്യതാ സംരക്ഷണം";
+        displayText = "RBI ഡിജിറ്റൽ ലെൻഡിംഗ് നിയമപ്രകാരം നിങ്ങളുടെ ഫോണിലെ കോൺടാക്റ്റുകൾ, കോൾ ലോഗുകൾ, ഫോട്ടോകൾ, ഗാലറി എന്നിവ ശേഖരിക്കാൻ ലോൺ ആപ്പുകൾക്ക് അനുവാദമില്ല. സമ്മതം പിൻവലിക്കാനും ഡാറ്റ നീക്കം ചെയ്യാനും നിങ്ങൾക്ക് അവകാശമുണ്ട്.";
+        spokenText = "ആർ ബി ഐ നിയമപ്രകാരം ലോൺ ആപ്പുകൾക്ക് നിങ്ങളുടെ ഫോൺ കോൺടാക്റ്റുകളോ കോൾ വിവരങ്ങളോ ഫോട്ടോകളോ എടുക്കാൻ അനുവാദമില്ല.";
+      } else if (langCode === "hi") {
+        headline = "RBI डेटा निजता सुरक्षा (एंटी-स्नूपिंग)";
+        displayText = "आरबीआई डिजिटल लेंडिंग निर्देशों के अनुसार, लोन ऐप आपके फोन के कॉन्टैक्ट्स, कॉल लॉग, फोटो या गैलरी का डेटा नहीं ले सकते। आप अपनी सहमति वापस लेने और डेटा हटाने की मांग कर सकते हैं।";
+        spokenText = "आरबीआई नियमों के अनुसार लोन ऐप आपके फोन कॉन्टैक्ट्स, कॉल लॉग या फोटो नहीं ले सकता।";
+      } else if (langCode === "ta") {
+        headline = "RBI தரவு தனியுரிமை பாதுகாப்பு";
+        displayText = "ஆர்பிஐ விதிகளின்படி, கடன் செயலிகள் உங்கள் தொலைபேசி தொடர்புகள், அழைப்புப் பதிவுகள் அல்லது புகைப்படங்களை அணுகக் கூடாது. உங்கள் ஒப்புதலைத் திரும்பப் பெறவும் தரவை நீக்கவும் உரிமை உண்டு.";
+        spokenText = "ஆர்பிஐ விதிகளின்படி, கடன் செயலிகள் உங்கள் தொடர்புகளையோ புகைப்படங்களையோ எடுக்க முடியாது.";
+      }
+
+      return {
+        handler: "APPROVED_FAQ_LOOKUP",
+        matched_intent: "rbi_privacy_inquiry",
+        is_escalation: false,
+        raw_query: raw,
+        headline: headline,
+        display_text: displayText,
+        spoken_text: spokenText,
+        badge: "RBI Anti-Snooping Privacy",
+        icon: "fa-user-lock"
+      };
+    }
+
+    // 8.25 Check Intent: Authorized Recovery Agent Limits (8 AM – 7 PM Rule)
+    const recoveryKeywords = [
+      "recovery", "recovery agent", "collection agent", "harass", "harassment",
+      "threat", "calling hours", "calling time", "late night call",
+      "റിക്കവറി", "ഭീഷണി", "ഏജന്റ്",
+      "रिकवरी", "धमकी", "वसूली",
+      "வசூல்", "மிரட்டல்", "ஏஜென்ட்"
+    ];
+    if (recoveryKeywords.some(kw => (/^[a-z\s]+$/.test(kw) ? matchKeyword(query, kw) : query.includes(kw)))) {
+      const gro = (kfs && kfs.grievance_redressal_officer) || { phone: "+91 1800-419-5521" };
+      let headline = "RBI Recovery Agent Limits (8 AM – 7 PM Only)";
+      let displayText = `Only authorized agents formally disclosed by ${kfs.lender_name} may contact you, strictly between 8:00 AM and 7:00 PM. Intimidation, public shaming, or calling contacts/family is illegal under RBI Fair Practices Code. Report abuse to GRO (${gro.phone}) or RBI Ombudsman (14448).`;
+      let spokenText = `Under RBI rules, recovery calls are strictly allowed only between 8 AM and 7 PM by authorized agents. Harassment or calling contacts is prohibited.`;
+
+      if (langCode === "ml") {
+        headline = "റിക്കവറി ഏജന്റ് നിയമങ്ങൾ (രാവിലെ 8 – വൈകിട്ട് 7)";
+        displayText = `അംഗീകൃത റിക്കവറി ഏജന്റുമാർക്ക് രാവിലെ 8 മണി മുതൽ വൈകിട്ട് 7 മണി വരെ മാത്രമേ വിളിക്കാൻ അനുവാദമുള്ളൂ. ഭീഷണിപ്പെടുത്തലോ ബന്ധുക്കളെ വിളിക്കുന്നതോ RBI ചട്ടവിരുദ്ധമാണ്. പരാതികൾക്ക് ${gro.phone} വിളിക്കുക.`;
+        spokenText = "ആർ ബി ഐ നിയമപ്രകാരം റിക്കവറി ഏജന്റുമാർക്ക് രാവിലെ എട്ട് മുതൽ വൈകിട്ട് ഏഴ് മണി വരെ മാത്രമേ ബന്ധപ്പെടാൻ കഴിയൂ. ഭീഷണികൾ അനുവദനീയമല്ല.";
+      } else if (langCode === "hi") {
+        headline = "रिकवरी एजेंट नियम (सुबह 8 से शाम 7 बजे तक)";
+        displayText = `केवल अधिकृत रिकवरी एजेंट ही सुबह 8:00 बजे से शाम 7:00 बजे के बीच संपर्क कर सकते हैं। धमकी, अभद्रता या परिवार/कॉन्टैक्ट्स को कॉल करना आरबीआई नियमों के विरुद्ध है। शिकायत के लिए ${gro.phone} या 14448 पर कॉल करें।`;
+        spokenText = "आरबीआई नियमों के अनुसार रिकवरी एजेंट केवल सुबह आठ से शाम सात बजे के बीच ही कॉल कर सकते हैं और किसी भी तरह की धमकी अवैध है।";
+      } else if (langCode === "ta") {
+        headline = "வசூல் முகவர் விதிமுறைகள் (காலை 8 – மாலை 7)";
+        displayText = `அங்கீகரிக்கப்பட்ட வசூல் முகவர்கள் காலை 8:00 மணி முதல் மாலை 7:00 மணி வரை மட்டுமே தொடர்பு கொள்ளலாம். மிரட்டல் அல்லது குடும்பத்தினரை அழைப்பது ஆர்பிஐ விதிமீறலாகும். புகாருக்கு ${gro.phone} அழைக்கவும்.`;
+        spokenText = "ஆர்பிஐ விதிகளின்படி வசூல் முகவர்கள் காலை எட்டு மணி முதல் மாலை ஏழு மணி வரை மட்டுமே அழைக்க முடியும். மிரட்டல் தடைசெய்யப்பட்டுள்ளது.";
+      }
+
+      return {
+        handler: "APPROVED_FAQ_LOOKUP",
+        matched_intent: "recovery_agent_inquiry",
+        is_escalation: false,
+        raw_query: raw,
+        headline: headline,
+        display_text: displayText,
+        spoken_text: spokenText,
+        badge: "RBI Fair Recovery (8 AM – 7 PM)",
+        icon: "fa-gavel"
+      };
+    }
+
+    // 8.5 Check Intent: Credit Bureau (CIBIL / CIC) Reporting
+    const cibilKeywords = [
+      "cibil", "credit score", "credit bureau", "credit report", "experian", "equifax", "crif", "credit history",
+      "സിബിൽ", "ക്രെഡിറ്റ് സ്കോർ",
+      "सिबिल", "क्रेडिट स्कोर",
+      "சிபில்", "கிரெடிட் ஸ்கோர்"
+    ];
+    if (cibilKeywords.some(kw => (/^[a-z\s]+$/.test(kw) ? matchKeyword(query, kw) : query.includes(kw)))) {
+      const emiFmt = fmtRupees(kfs.monthly_emi);
+      const lateFmt = fmtRupees(kfs.late_fee_per_day);
+      let headline = "Credit Bureau Reporting (CIBIL / CIC Rules)";
+      let displayText = `Your repayment history is reported to RBI-licensed Credit Information Companies (CIBIL, Experian, Equifax, CRIF). Paying your ${emiFmt} EMI on time improves your credit score, whereas missed or delayed EMIs incur ${lateFmt}/day penal charges and negatively impact your CIBIL score.`;
+      let spokenText = `Your monthly EMI payments of ${kfs.monthly_emi} rupees are reported to CIBIL and other credit bureaus. Paying on time builds your credit score, while delays reduce it.`;
+
+      if (langCode === "ml") {
+        headline = "ക്രെഡിറ്റ് ബ്യൂറോ റിപ്പോർട്ടിംഗ് (CIBIL / CIC)";
+        displayText = `നിങ്ങളുടെ തിരിച്ചടവ് വിവരങ്ങൾ CIBIL ഉൾപ്പെടെയുള്ള RBI അംഗീകൃത ക്രെഡിറ്റ് ബ്യൂറോകളിൽ റിപ്പോർട്ട് ചെയ്യപ്പെടും. കൃത്യസമയത്ത് ${emiFmt} EMI അടയ്ക്കുന്നത് ക്രെഡിറ്റ് സ്കോർ ഉയർത്തും; വൈകിയാൽ പിഴയും സിബിൽ സ്കോർ കുറയാനും കാരണമാകും.`;
+        spokenText = "നിങ്ങളുടെ തവണ അടവുകൾ സിബിൽ പോലുള്ള ക്രെഡിറ്റ് ബ്യൂറോകളിൽ രേഖപ്പെടുത്തും. കൃത്യമായി അടയ്ക്കുന്നത് സ്കോർ കൂട്ടും.";
+      } else if (langCode === "hi") {
+        headline = "क्रेडिट ब्यूरो रिपोर्टिंग (CIBIL / CIC नियम)";
+        displayText = `आपके लोन भुगतान का रिकॉर्ड CIBIL और अन्य आरबीआई मान्यता प्राप्त क्रेडिट ब्यूरो को भेजा जाता है। समय पर ${emiFmt} की किस्त चुकाने से सिबिल स्कोर बढ़ता है, और देरी से ${lateFmt}/दिन शुल्क के साथ स्कोर कम होता है।`;
+        spokenText = "आपकी किस्त भुगतान का रिकॉर्ड सिबिल को भेजा जाता है। समय पर भुगतान से आपका सिबिल स्कोर बढ़ता है।";
+      } else if (langCode === "ta") {
+        headline = "கிரெடிட் பீரோ தகவல் (CIBIL / CIC விதிகள்)";
+        displayText = `உங்கள் கடன் திருப்பிச் செலுத்தல் விவரம் CIBIL மற்றும் ஆர்பிஐ அங்கீகரிக்கப்பட்ட கடன் தகவல் நிறுவனங்களுக்கு அனுப்பப்படும். சரியான நேரத்தில் ${emiFmt} தவணை செலுத்தினால் சிபில் மதிப்பெண் உயரும்; தாமதம் செய்தால் குறையும்.`;
+        spokenText = "உங்கள் மாதத் தவணை பதிவுகள் சிபில் நிறுவனத்திற்கு அனுப்பப்படும். சரியான நேரத்தில் செலுத்தினால் மதிப்பெண் உயரும்.";
+      }
+
+      return {
+        handler: "APPROVED_FAQ_LOOKUP",
+        matched_intent: "cibil_reporting_inquiry",
+        is_escalation: false,
+        raw_query: raw,
+        headline: headline,
+        display_text: displayText,
+        spoken_text: spokenText,
+        badge: "RBI Credit Bureau (CIBIL/CIC)",
+        icon: "fa-chart-line"
+      };
+    }
+
+    // 8.75 Check Intent: 50% FOIR Debt-Burden Inquiry
+    const foirKeywords = [
+      "foir", "debt burden", "debt to income", "income limit", "affordability",
+      "വരുമാനം", "കടഭാരം",
+      "आय सीमा", "कर्ज बोझ",
+      "வருமானம்", "கடன் சுமை"
+    ];
+    if (foirKeywords.some(kw => (/^[a-z\s-]+$/.test(kw) ? matchKeyword(query, kw) : query.includes(kw)))) {
+      const foir = calcFoir(kfs);
+      const cap = foir.rbi_foir_cap_percent;
+      const pctText = foir.foir_percent !== null ? `${foir.foir_percent}%` : 'N/A';
+      let headline = foir.exceeds_50_percent
+        ? `50% FOIR Debt-Burden Alert (${pctText})`
+        : `FOIR Debt-Burden Check: ${pctText} (Within ${cap}% Limit)`;
+      let displayText = `Total monthly EMIs (${fmtRupees(foir.total_monthly_obligations)}/mo) against declared household income (${fmtRupees(foir.declared_monthly_income)}/mo) equal ${pctText}. Under RBI responsible lending rules, FOIR should stay at or below ${cap}%.`;
+      let spokenText = foir.exceeds_50_percent
+        ? `Caution: Your total EMI burden is ${foir.foir_percent} percent of declared income, which exceeds the 50 percent RBI debt limit.`
+        : `Your debt burden FOIR is ${foir.foir_percent} percent of declared income, safely within the 50 percent RBI limit.`;
+
+      if (langCode === "ml") {
+        headline = foir.exceeds_50_percent
+          ? `50% FOIR കടഭാര മുന്നറിയിപ്പ് (${pctText})`
+          : `FOIR കടഭാര പരിശോധന: ${pctText} (പരിധിക്കുള്ളിൽ)`;
+        displayText = `പ്രഖ്യാപിത മാസ വരുമാനത്തിന്റെ (${fmtRupees(foir.declared_monthly_income)}) ${pctText} ആണ് ആകെ EMI (${fmtRupees(foir.total_monthly_obligations)}). RBI ചട്ടപ്രകാരം ഇത് ${cap}%-ൽ കൂടരുത്.`;
+        spokenText = `നിങ്ങളുടെ പ്രതിമാസ തിരിച്ചടവ് വരുമാനത്തിന്റെ ${foir.foir_percent} ശതമാനമാണ്. ആർ ബി ഐ പരിധി അൻപത് ശതമാനമാണ്.`;
+      } else if (langCode === "hi") {
+        headline = foir.exceeds_50_percent
+          ? `50% FOIR कर्ज बोझ चेतावनी (${pctText})`
+          : `FOIR कर्ज अनुपात: ${pctText} (50% सीमा के भीतर)`;
+        displayText = `घोषित मासिक आय (${fmtRupees(foir.declared_monthly_income)}) पर कुल मासिक किस्त (${fmtRupees(foir.total_monthly_obligations)}) का अनुपात ${pctText} है। आरबीआई नियमों के तहत यह ${cap}% से अधिक नहीं होना चाहिए।`;
+        spokenText = `आपकी कुल किस्त घोषित आय का ${foir.foir_percent} प्रतिशत है। आरबीआई की सीमा 50 प्रतिशत है।`;
+      } else if (langCode === "ta") {
+        headline = foir.exceeds_50_percent
+          ? `50% FOIR கடன் சுமை எச்சரிக்கை (${pctText})`
+          : `FOIR கடன் விகிதம்: ${pctText} (50% வரம்பிற்குள்)`;
+        displayText = `மாத வருமானத்தில் (${fmtRupees(foir.declared_monthly_income)}) மொத்த மாதத் தவணை (${fmtRupees(foir.total_monthly_obligations)}) ${pctText} ஆகும். ஆர்பிஐ விதிப்படி இது ${cap}%-க்கு மிகாமல் இருக்க வேண்டும்.`;
+        spokenText = `உங்கள் மாதத் தவணை வருமானத்தில் ${foir.foir_percent} சதவீதமாக உள்ளது. ஆர்பிஐ வரம்பு 50 சதவீதம் ஆகும்.`;
+      }
+
+      return {
+        handler: "APPROVED_FAQ_LOOKUP",
+        matched_intent: "foir_debt_burden_inquiry",
+        is_escalation: false,
+        raw_query: raw,
+        foir: foir,
+        headline: headline,
+        display_text: displayText,
+        spoken_text: spokenText,
+        badge: foir.exceeds_50_percent ? `⚠ FOIR Alert (${pctText} > 50%)` : `FOIR OK (${pctText} <= 50%)`,
+        icon: "fa-scale-balanced"
+      };
+    }
+
+    // 8.9 Check Intent: Monthly EMI & Total Repayable
     const emiTotalKeywords = [
       "total repay", "total repayable", "total payable", "total amount", "total cost",
       "monthly emi", "emi", "tenure", "how many months", "installment",

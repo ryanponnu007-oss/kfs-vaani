@@ -13,6 +13,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const express = require('express');
+const QRCode = require('qrcode');
 
 const {
   RBI_REGULATORY_BASELINES,
@@ -284,34 +285,85 @@ async function fetchTtsAudio(lang, text) {
     }
   }
 
-  const ttsUrl = `https://translate.google.com/translate_tts?ie=UTF-8&tl=${encodeURIComponent(lang)}&client=tw-ob&q=${encodeURIComponent(text)}`;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 8000);
-  try {
-    const upstream = await fetch(ttsUrl, {
-      method: 'GET',
-      signal: controller.signal,
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-        'Referer': 'https://translate.google.com/'
+  const ttsLang = lang === 'en' ? 'en-IN' : lang;
+  const chunks = splitTtsTextForUpstream(text, 180);
+  const buffers = [];
+  let resolvedContentType = 'audio/mpeg';
+
+  for (const chunk of chunks) {
+    const ttsUrl = `https://translate.google.com/translate_tts?ie=UTF-8&tl=${encodeURIComponent(ttsLang)}&client=tw-ob&q=${encodeURIComponent(chunk)}`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    try {
+      const upstream = await fetch(ttsUrl, {
+        method: 'GET',
+        signal: controller.signal,
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+          'Referer': 'https://translate.google.com/'
+        }
+      });
+      if (!upstream.ok) {
+        throw new Error(`Upstream TTS HTTP ${upstream.status}`);
       }
-    });
-    if (!upstream.ok) {
-      throw new Error(`Upstream TTS HTTP ${upstream.status}`);
+      const arrBuf = await upstream.arrayBuffer();
+      const buf = Buffer.from(arrBuf);
+      if (!buf.length) {
+        throw new Error('Upstream TTS returned empty audio');
+      }
+      resolvedContentType = upstream.headers.get('content-type') || resolvedContentType;
+      buffers.push(buf);
+    } finally {
+      clearTimeout(timer);
     }
-    const arrBuf = await upstream.arrayBuffer();
-    const buf = Buffer.from(arrBuf);
-    if (!buf.length) {
-      throw new Error('Upstream TTS returned empty audio');
-    }
-    return {
-      buffer: buf,
-      contentType: upstream.headers.get('content-type') || 'audio/mpeg',
-      provider: 'google_tts'
-    };
-  } finally {
-    clearTimeout(timer);
   }
+
+  return {
+    buffer: buffers.length === 1 ? buffers[0] : Buffer.concat(buffers),
+    contentType: resolvedContentType,
+    provider: 'google_tts'
+  };
+}
+
+function splitTtsTextForUpstream(text, maxLen = 180) {
+  const clean = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!clean || clean.length <= maxLen) return clean ? [clean] : [];
+  const pieces = clean.split(/([.!?।\n]+)/);
+  const sentences = [];
+  for (let i = 0; i < pieces.length; i += 2) {
+    const seg = ((pieces[i] || '') + (pieces[i + 1] || '')).trim();
+    if (seg) sentences.push(seg);
+  }
+  const chunks = [];
+  let current = '';
+  for (const sentence of sentences) {
+    if (sentence.length > maxLen) {
+      if (current) {
+        chunks.push(current);
+        current = '';
+      }
+      const words = sentence.split(/\s+/);
+      let line = '';
+      for (const word of words) {
+        if ((line + ' ' + word).trim().length > maxLen && line) {
+          chunks.push(line.trim());
+          line = word;
+        } else {
+          line = (line + ' ' + word).trim();
+        }
+      }
+      if (line) chunks.push(line.trim());
+      continue;
+    }
+    if ((current + ' ' + sentence).trim().length > maxLen && current) {
+      chunks.push(current.trim());
+      current = sentence;
+    } else {
+      current = (current + ' ' + sentence).trim();
+    }
+  }
+  if (current) chunks.push(current.trim());
+  return chunks.length ? chunks : [clean.slice(0, maxLen)];
 }
 
 async function transcribeAudioServer(audioBuffer, mimeType, lang) {
@@ -396,11 +448,44 @@ function createApp(options = {}) {
   const dataDir = options.dataDir || path.join(__dirname, 'data');
   const auditFile = path.join(dataDir, 'audit-records.json');
   const ttsCache = new TtsLruCache(options.ttsCacheMax || 200);
+  const receiptStore = new Map();
   const ttsFetcher = options.ttsFetcher || fetchTtsAudio;
   const agentCaller = options.agentCaller || callGeminiAgent;
   const transcriber = options.transcriber || transcribeAudioServer;
   const isGeminiConfigured = options.isGeminiConfigured || (() => Boolean(getGeminiApiKey()));
   const isSarvamConfigured = options.isSarvamConfigured || (() => Boolean(getSarvamApiKey()));
+
+  function escapeHtmlServer(str) {
+    return String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function findAuditRecordById(sessionId) {
+    if (!sessionId) return null;
+    if (receiptStore.has(sessionId)) return receiptStore.get(sessionId);
+    try {
+      if (fs.existsSync(auditFile)) {
+        const parsed = JSON.parse(fs.readFileSync(auditFile, 'utf8'));
+        if (Array.isArray(parsed)) {
+          const found = parsed.find(r => r && r.session_id === sessionId);
+          if (found) {
+            receiptStore.set(sessionId, found);
+            return found;
+          }
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  function formatInrServer(val) {
+    const n = Number(val);
+    return Number.isFinite(n) ? `₹${n.toLocaleString('en-IN')}` : '₹0';
+  }
 
   app.use(express.json({ limit: '2mb' }));
 
@@ -441,6 +526,49 @@ function createApp(options = {}) {
     });
   });
 
+  function sendTtsAudioResponse(req, res, entry, cacheStatus) {
+    const total = entry.buffer.length;
+    res.set('Content-Type', entry.contentType);
+    res.set('Cache-Control', 'public, max-age=86400');
+    res.set('Accept-Ranges', 'bytes');
+    res.set('X-TTS-Cache', cacheStatus);
+
+    const rangeHeader = req.headers.range;
+    if (typeof rangeHeader === 'string' && rangeHeader.trim()) {
+      const match = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
+      if (!match || (match[1] === '' && match[2] === '')) {
+        res.set('Content-Range', `bytes */${total}`);
+        return res.status(416).end();
+      }
+      let start;
+      let end;
+      if (match[1] === '') {
+        const suffixLen = Number(match[2]);
+        if (!Number.isFinite(suffixLen) || suffixLen <= 0) {
+          res.set('Content-Range', `bytes */${total}`);
+          return res.status(416).end();
+        }
+        start = Math.max(0, total - suffixLen);
+        end = total - 1;
+      } else {
+        start = Number(match[1]);
+        end = match[2] === '' ? total - 1 : Math.min(Number(match[2]), total - 1);
+      }
+      if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start >= total || start > end) {
+        res.set('Content-Range', `bytes */${total}`);
+        return res.status(416).end();
+      }
+      const chunk = entry.buffer.subarray(start, end + 1);
+      res.status(206);
+      res.set('Content-Range', `bytes ${start}-${end}/${total}`);
+      res.set('Content-Length', String(chunk.length));
+      return res.send(chunk);
+    }
+
+    res.set('Content-Length', String(total));
+    return res.send(entry.buffer);
+  }
+
   // Same-origin TTS Proxy with in-memory LRU cache (supports ml, ta, hi, en; <= 220 chars)
   app.get('/api/tts', async (req, res) => {
     const rawLang = String(req.query.lang || 'ml').split('-')[0].toLowerCase().trim();
@@ -459,10 +587,7 @@ function createApp(options = {}) {
     const cacheKey = `${rawLang}::${text}`;
     const cached = ttsCache.get(cacheKey);
     if (cached) {
-      res.set('Content-Type', cached.contentType);
-      res.set('Cache-Control', 'public, max-age=86400');
-      res.set('X-TTS-Cache', 'HIT');
-      return res.send(cached.buffer);
+      return sendTtsAudioResponse(req, res, cached, 'HIT');
     }
 
     try {
@@ -475,10 +600,7 @@ function createApp(options = {}) {
         contentType: audio.contentType || 'audio/mpeg'
       };
       ttsCache.set(cacheKey, entry);
-      res.set('Content-Type', entry.contentType);
-      res.set('Cache-Control', 'public, max-age=86400');
-      res.set('X-TTS-Cache', 'MISS');
-      return res.send(entry.buffer);
+      return sendTtsAudioResponse(req, res, entry, 'MISS');
     } catch (err) {
       return res.status(502).json({ error: 'TTS upstream unavailable', detail: err.message });
     }
@@ -636,6 +758,8 @@ function createApp(options = {}) {
         server_receipt_sha256: `sha256-${serverHash}`
       };
 
+      receiptStore.set(record.session_id, storedEntry);
+
       const idx = existing.findIndex(r => r.session_id === record.session_id);
       if (idx >= 0) {
         existing[idx] = storedEntry;
@@ -649,7 +773,8 @@ function createApp(options = {}) {
         saved: true,
         session_id: record.session_id,
         total_records: existing.length,
-        server_receipt_sha256: storedEntry.server_receipt_sha256
+        server_receipt_sha256: storedEntry.server_receipt_sha256,
+        receipt_path: `/receipt/${encodeURIComponent(record.session_id)}`
       });
     } catch (err) {
       return res.status(500).json({ saved: false, error: err.message });
@@ -667,6 +792,172 @@ function createApp(options = {}) {
     } catch (err) {
       return res.status(500).json({ count: 0, records: [], error: err.message });
     }
+  });
+
+  // QR Code SVG generator for borrower Take-Home KFS Receipt
+  app.get('/api/qr/:sessionId', async (req, res) => {
+    const sessionId = String(req.params.sessionId || '').trim();
+    if (!sessionId || !/^[A-Za-z0-9_-]{3,80}$/.test(sessionId)) {
+      return res.status(400).json({ error: 'Invalid sessionId' });
+    }
+
+    const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'http').split(',')[0].trim();
+    const host = req.get('host') || `localhost:${parseInt(process.env.PORT, 10) || 8080}`;
+    const receiptUrl = `${proto}://${host}/receipt/${encodeURIComponent(sessionId)}`;
+
+    try {
+      if (req.query.format === 'dataurl') {
+        const dataUrl = await QRCode.toDataURL(receiptUrl, {
+          margin: 1,
+          width: 176,
+          color: { dark: '#0f172a', light: '#ffffff' }
+        });
+        return res.json({ ok: true, session_id: sessionId, url: receiptUrl, dataUrl });
+      }
+
+      const svg = await QRCode.toString(receiptUrl, {
+        type: 'svg',
+        margin: 1,
+        width: 176,
+        color: { dark: '#0f172a', light: '#ffffff' }
+      });
+      res.set('Content-Type', 'image/svg+xml; charset=utf-8');
+      res.set('Cache-Control', 'no-store');
+      return res.send(svg);
+    } catch (err) {
+      return res.status(500).json({ error: 'Failed to generate QR code', detail: err.message });
+    }
+  });
+
+  // Borrower Take-Home Digital Receipt + Audio Replay Page
+  app.get('/receipt/:sessionId', (req, res) => {
+    const sessionId = String(req.params.sessionId || '').trim();
+    const record = findAuditRecordById(sessionId);
+
+    if (!record) {
+      return res.status(404).type('text/html; charset=utf-8').send(`<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>KFS Receipt Not Found | KFS Vaani</title>
+  <style>
+    body { font-family: system-ui, sans-serif; background: #0f172a; color: #f8fafc; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; padding: 16px; }
+    .box { max-width: 440px; width: 100%; background: #ffffff; color: #0f172a; border-radius: 16px; padding: 24px; box-shadow: 0 10px 30px rgba(0,0,0,0.3); }
+    a { display: inline-block; margin-top: 14px; background: #1e3a8a; color: #fff; text-decoration: none; padding: 10px 16px; border-radius: 10px; font-weight: 700; }
+  </style>
+</head>
+<body>
+  <div class="box">
+    <h2>Receipt Not Found</h2>
+    <p>Session <code>${escapeHtmlServer(sessionId)}</code> has not been saved yet or expired.</p>
+    <a href="/">Open KFS Vaani</a>
+  </div>
+</body>
+</html>`);
+    }
+
+    const terms = record.terms_covered || {};
+    const gro = record.grievance_redressal_officer || { name: 'Meera Menon', phone: '+91 1800-419-5521' };
+    const langCode = String(record.language_code || 'en-IN').split('-')[0].toLowerCase();
+    const ttsLang = ['ml', 'ta', 'hi', 'en'].includes(langCode) ? langCode : 'en';
+    const isHeld = record.disbursal_status === 'HOLD_FOR_HUMAN_AGENT';
+
+    const replayText = `KFS Vaani receipt for ${record.borrower_name || 'borrower'}. Loan amount ${terms.loan_amount || 0} rupees, processing fee ${terms.processing_fee || 0} rupees, cash reaching your bank ${terms.net_disbursed || 0} rupees, monthly EMI ${terms.monthly_emi || 0} rupees for ${terms.tenure_months || 0} months. Late fee is ${terms.late_fee_per_day || 0} rupees per day and foreclosure charge is ${terms.foreclosure_charge || 0} rupees.`;
+
+    const html = `<!DOCTYPE html>
+<html lang="${escapeHtmlServer(ttsLang)}">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>KFS Receipt ${escapeHtmlServer(record.session_id)} | KFS Vaani</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: system-ui, -apple-system, sans-serif; background: #0f172a; color: #0f172a; padding: 16px; display: flex; justify-content: center; }
+    .card { max-width: 460px; width: 100%; background: #ffffff; border-radius: 18px; overflow: hidden; box-shadow: 0 12px 32px rgba(0,0,0,0.35); }
+    .hdr { background: linear-gradient(135deg, #0f172a, #1e3a8a); color: #ffffff; padding: 18px; }
+    .hdr h1 { font-size: 18px; margin-bottom: 4px; }
+    .hdr p { font-size: 12px; opacity: 0.85; }
+    .body { padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+    .pill { display: inline-block; padding: 5px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; }
+    .pill-ok { background: #ecfdf5; color: #065f46; border: 1px solid #10b981; }
+    .pill-hold { background: #fffbeb; color: #92400e; border: 1px solid #f59e0b; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .metric { background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 10px; padding: 10px; }
+    .metric span { display: block; font-size: 11px; color: #475569; font-weight: 600; }
+    .metric strong { font-size: 17px; color: #0f172a; }
+    .meta { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 10px; font-size: 12px; line-height: 1.5; word-break: break-all; }
+    .btn { border: none; border-radius: 12px; padding: 13px 16px; font-size: 15px; font-weight: 700; cursor: pointer; width: 100%; }
+    .btn-primary { background: #1e3a8a; color: #ffffff; }
+    .btn-link { display: block; text-align: center; background: #eff6ff; color: #1e3a8a; text-decoration: none; border-radius: 12px; padding: 11px 16px; font-weight: 700; font-size: 14px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="hdr">
+      <h1>KFS Vaani — Borrower Take-Home Receipt</h1>
+      <p>Verified Pre-Disbursal Record · ${escapeHtmlServer(record.session_id)}</p>
+    </div>
+    <div class="body">
+      <div>
+        <span class="pill ${isHeld ? 'pill-hold' : 'pill-ok'}">${escapeHtmlServer(record.disbursal_status || 'PROCEED_TO_ESIGN')}</span>
+      </div>
+      <div class="grid">
+        <div class="metric"><span>Loan Amount</span><strong>${escapeHtmlServer(formatInrServer(terms.loan_amount))}</strong></div>
+        <div class="metric"><span>Processing Fee</span><strong>${escapeHtmlServer(formatInrServer(terms.processing_fee))}</strong></div>
+        <div class="metric"><span>Cash in Bank (Net)</span><strong style="color:#047857;">${escapeHtmlServer(formatInrServer(terms.net_disbursed))}</strong></div>
+        <div class="metric"><span>Monthly EMI</span><strong>${escapeHtmlServer(formatInrServer(terms.monthly_emi))} × ${escapeHtmlServer(String(terms.tenure_months || 12))}m</strong></div>
+      </div>
+      <div class="meta">
+        <div><strong>Borrower:</strong> ${escapeHtmlServer(record.borrower_name || 'N/A')} (${escapeHtmlServer(record.loan_id || 'N/A')})</div>
+        <div><strong>Language:</strong> ${escapeHtmlServer(record.language_used || 'English')} (${escapeHtmlServer(record.language_code || 'en-IN')})</div>
+        <div><strong>True RBI APR (IRR):</strong> ${escapeHtmlServer(terms.true_rbi_irr_apr || 'N/A')} (Printed: ${escapeHtmlServer(terms.annual_percentage_rate || 'N/A')})</div>
+        <div><strong>Late Fee / Cooling-Off / Foreclosure:</strong> ${escapeHtmlServer(formatInrServer(terms.late_fee_per_day))}/day · ${escapeHtmlServer(String(terms.cooling_off_days ?? 3))} days · ${escapeHtmlServer(formatInrServer(terms.foreclosure_charge))}</div>
+        <div><strong>GRO Helpline:</strong> ${escapeHtmlServer(gro.name)} (${escapeHtmlServer(gro.phone)})</div>
+        <div><strong>Consent Time:</strong> ${escapeHtmlServer(record.consent_timestamp || 'Captured')}</div>
+        <div><strong>SHA-256 Checksum:</strong> <code>${escapeHtmlServer(record.integrity_checksum || record.server_receipt_sha256 || '')}</code></div>
+      </div>
+      <button type="button" id="receipt-replay-btn" class="btn btn-primary">Replay Spoken KFS Summary</button>
+      <div id="receipt-audio-status" style="font-size:12px; color:#475569; text-align:center;"></div>
+      <a href="/" class="btn-link">Back to KFS Vaani</a>
+    </div>
+  </div>
+  <script>
+    (function() {
+      var btn = document.getElementById('receipt-replay-btn');
+      var statusEl = document.getElementById('receipt-audio-status');
+      var text = ${JSON.stringify(replayText).replace(/</g, '\\u003c')};
+      var lang = ${JSON.stringify(ttsLang).replace(/</g, '\\u003c')};
+      var audio = new Audio();
+      function splitText(str, max) {
+        var words = str.split(/\\s+/), out = [], cur = '';
+        for (var i = 0; i < words.length; i++) {
+          if ((cur + ' ' + words[i]).trim().length <= max) { cur = (cur + ' ' + words[i]).trim(); }
+          else { if (cur) out.push(cur); cur = words[i]; }
+        }
+        if (cur) out.push(cur);
+        return out;
+      }
+      if (btn) {
+        btn.addEventListener('click', function() {
+          var chunks = splitText(text, 150), idx = 0;
+          statusEl.textContent = 'Playing audio summary...';
+          function next() {
+            if (idx >= chunks.length) { statusEl.textContent = 'Replay complete.'; return; }
+            audio.onended = next;
+            audio.onerror = function() { statusEl.textContent = 'Audio unavailable.'; };
+            audio.src = '/api/tts?lang=' + encodeURIComponent(lang) + '&q=' + encodeURIComponent(chunks[idx++]);
+            audio.play().catch(function() { statusEl.textContent = 'Tap again to enable audio.'; });
+          }
+          next();
+        });
+      }
+    })();
+  </script>
+</body>
+</html>`;
+
+    return res.status(200).type('text/html; charset=utf-8').send(html);
   });
 
   return app;

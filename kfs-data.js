@@ -36,6 +36,8 @@ const LENDER_KFS_DATA = Object.freeze({
   // Supplementary & RBI compliance terms
   annual_percentage_rate: "18.5% p.a.",
   nominal_interest_rate: "18.5% p.a.",
+  declared_monthly_income: 15000,
+  existing_monthly_emis: 0,
   first_emi_date: "05-Jan-2027",
   disbursal_bank_account: "State Bank of India (A/C ending in 4921)",
   disbursal_mode: "Instant IMPS / NEFT",
@@ -74,6 +76,8 @@ const SAMPLE_KFS_PROFILES = Object.freeze([
     foreclosure_charge: 0,
     annual_percentage_rate: "17.8% p.a.",
     nominal_interest_rate: "18.67% p.a.",
+    declared_monthly_income: 7000,
+    existing_monthly_emis: 1500,
     first_emi_date: "10-Jan-2027",
     disbursal_bank_account: "Canara Bank (A/C ending in 7182)",
     disbursal_mode: "Instant IMPS",
@@ -107,6 +111,8 @@ const SAMPLE_KFS_PROFILES = Object.freeze([
     foreclosure_charge: 0,
     annual_percentage_rate: "23.93% p.a.",
     nominal_interest_rate: "18.41% p.a.",
+    declared_monthly_income: 22000,
+    existing_monthly_emis: 0,
     first_emi_date: "01-Feb-2027",
     disbursal_bank_account: "Indian Bank (A/C ending in 3054)",
     disbursal_mode: "NEFT / RTGS",
@@ -175,6 +181,12 @@ function normalizeKFS(raw) {
     foreclosure_charge: Number.isFinite(foreclosureCharge) && foreclosureCharge >= 0 ? foreclosureCharge : 0,
     annual_percentage_rate: String(raw.annual_percentage_rate || "N/A"),
     nominal_interest_rate: String(raw.nominal_interest_rate || raw.annual_percentage_rate || "N/A"),
+    declared_monthly_income: Number.isFinite(Number(raw.declared_monthly_income)) && Number(raw.declared_monthly_income) > 0
+      ? Number(raw.declared_monthly_income)
+      : LENDER_KFS_DATA.declared_monthly_income,
+    existing_monthly_emis: Number.isFinite(Number(raw.existing_monthly_emis)) && Number(raw.existing_monthly_emis) >= 0
+      ? Number(raw.existing_monthly_emis)
+      : 0,
     first_emi_date: String(raw.first_emi_date || LENDER_KFS_DATA.first_emi_date),
     disbursal_bank_account: String(raw.disbursal_bank_account || LENDER_KFS_DATA.disbursal_bank_account),
     disbursal_mode: String(raw.disbursal_mode || LENDER_KFS_DATA.disbursal_mode),
@@ -301,6 +313,41 @@ function calculateCoolingOffPayoff(daysHeld, kfs) {
 }
 
 /**
+ * Deterministic 50% FOIR (Fixed Obligation to Income Ratio) Debt-Burden Check
+ * RBI Microfinance / Responsible Digital Lending guideline caps total monthly EMIs at 50% of household income.
+ * @param {Object} [kfs]
+ * @param {number|null} [monthlyIncomeOverride]
+ * @param {number|null} [existingEmisOverride]
+ */
+function calculateFOIR(kfs, monthlyIncomeOverride = null, existingEmisOverride = null) {
+  const active = kfs || getActiveKFS();
+  const incomeRaw = monthlyIncomeOverride !== null && monthlyIncomeOverride !== undefined
+    ? Number(monthlyIncomeOverride)
+    : Number(active.declared_monthly_income || 0);
+  const existingRaw = existingEmisOverride !== null && existingEmisOverride !== undefined
+    ? Number(existingEmisOverride)
+    : Number(active.existing_monthly_emis || 0);
+  const income = Number.isFinite(incomeRaw) && incomeRaw > 0 ? incomeRaw : 0;
+  const existingEmis = Number.isFinite(existingRaw) && existingRaw >= 0 ? existingRaw : 0;
+  const totalMonthlyObligations = existingEmis + active.monthly_emi;
+  const foirPercent = income > 0 ? Number(((totalMonthlyObligations / income) * 100).toFixed(2)) : null;
+  const exceeds50Percent = foirPercent !== null && foirPercent > 50;
+
+  return {
+    declared_monthly_income: income,
+    existing_monthly_emis: existingEmis,
+    new_loan_emi: active.monthly_emi,
+    total_monthly_obligations: totalMonthlyObligations,
+    foir_percent: foirPercent,
+    rbi_foir_cap_percent: 50,
+    exceeds_50_percent: exceeds50Percent,
+    alert_message: exceeds50Percent
+      ? `50% FOIR Debt-Burden Alert: Total monthly EMIs (${formatRupees(totalMonthlyObligations)}/mo) equal ${foirPercent}% of declared household income (${formatRupees(income)}), exceeding the 50% RBI limit.`
+      : null
+  };
+}
+
+/**
  * Deterministic loan cost, IRR APR, & mismatch checker
  * @param {Object} [kfs]
  * @returns {Object}
@@ -323,6 +370,7 @@ function calculateLoanSummary(kfs) {
   const aprMismatchMessage = aprMismatchWarning
     ? `APR Mismatch Warning: Printed APR (${active.annual_percentage_rate}) is lower than true all-inclusive RBI IRR APR (${effectiveAprFormatted}) due to ${formatRupees(active.processing_fee)} upfront fee.`
     : null;
+  const foir = calculateFOIR(active);
 
   return {
     loan_id: active.loan_id,
@@ -342,6 +390,7 @@ function calculateLoanSummary(kfs) {
     printed_apr_percent: printedAprPercent,
     apr_mismatch_warning: aprMismatchWarning,
     apr_mismatch_message: aprMismatchMessage,
+    foir: foir,
     total_repayable_formula: `${active.tenure_months} months × ${formatRupees(active.monthly_emi)} = ${formatRupees(totalRepayable)}`
   };
 }
@@ -447,6 +496,7 @@ if (typeof window !== 'undefined') {
   window.setActiveKFS = setActiveKFS;
   window.formatRupees = formatRupees;
   window.calculateEffectiveAPR = calculateEffectiveAPR;
+  window.calculateFOIR = calculateFOIR;
   window.calculateLateFee = calculateLateFee;
   window.calculateCoolingOffPayoff = calculateCoolingOffPayoff;
   window.calculateLoanSummary = calculateLoanSummary;
@@ -465,6 +515,7 @@ if (typeof module !== 'undefined' && module.exports) {
     setActiveKFS,
     formatRupees,
     calculateEffectiveAPR,
+    calculateFOIR,
     calculateLateFee,
     calculateCoolingOffPayoff,
     calculateLoanSummary,

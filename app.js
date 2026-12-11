@@ -637,6 +637,26 @@
               </div>
             ` : ''}
           </div>
+          ${summary.foir ? `
+            <div id="foir-strip" class="foir-burden-strip ${summary.foir.exceeds_50_percent ? 'alert' : ''}">
+              <div class="foir-top-row">
+                <span id="foir-status-label">
+                  <i class="fa-solid ${summary.foir.exceeds_50_percent ? 'fa-triangle-exclamation' : 'fa-circle-check'}"></i>
+                  <strong>${summary.foir.exceeds_50_percent ? '50% FOIR Debt-Burden Alert' : 'FOIR Debt-Burden Check'}:</strong>
+                  ${summary.foir.foir_percent !== null ? `${summary.foir.foir_percent}%` : 'N/A'} of income (RBI Cap: 50%)
+                </span>
+                <label class="foir-income-edit">
+                  <span>Monthly Income ₹</span>
+                  <input type="number" id="foir-income-input" class="foir-income-input" min="1000" step="500" value="${summary.foir.declared_monthly_income}" aria-label="Declared monthly household income in rupees">
+                </label>
+              </div>
+              <div id="foir-alert-detail" class="text-xs">
+                ${summary.foir.exceeds_50_percent
+                  ? escapeHtml(summary.foir.alert_message)
+                  : `Total monthly EMIs (${fmtRupees(summary.foir.total_monthly_obligations)}/mo) are within the 50% RBI household FOIR limit.`}
+              </div>
+            </div>
+          ` : ''}
         ` : ''}
 
         <!-- Navigation Buttons -->
@@ -696,6 +716,36 @@
         state.replaysTriggered++;
         logInspectorEvent('TTS_REPLAY', 'AudioEngine', { screen: 2, replaysTotal: state.replaysTriggered });
         playKfsSummaryTTS(s2Content.summaryTts);
+      });
+    }
+
+    const foirIncomeInput = container.querySelector('#foir-income-input');
+    const foirStrip = container.querySelector('#foir-strip');
+    const foirStatusLabel = container.querySelector('#foir-status-label');
+    const foirAlertDetail = container.querySelector('#foir-alert-detail');
+    if (foirIncomeInput && foirStrip && typeof kfsLib.calculateFOIR === 'function') {
+      foirIncomeInput.addEventListener('input', () => {
+        const incomeVal = Number(foirIncomeInput.value);
+        if (!Number.isFinite(incomeVal) || incomeVal <= 0) return;
+        const foir = kfsLib.calculateFOIR(kfs, incomeVal);
+        foirStrip.classList.toggle('alert', foir.exceeds_50_percent);
+        if (foirStatusLabel) {
+          foirStatusLabel.innerHTML = `
+            <i class="fa-solid ${foir.exceeds_50_percent ? 'fa-triangle-exclamation' : 'fa-circle-check'}"></i>
+            <strong>${foir.exceeds_50_percent ? '50% FOIR Debt-Burden Alert' : 'FOIR Debt-Burden Check'}:</strong>
+            ${foir.foir_percent}% of income (RBI Cap: 50%)
+          `;
+        }
+        if (foirAlertDetail) {
+          foirAlertDetail.textContent = foir.exceeds_50_percent
+            ? foir.alert_message
+            : `Total monthly EMIs (${fmtRupees(foir.total_monthly_obligations)}/mo) are within the 50% RBI household FOIR limit.`;
+        }
+        logInspectorEvent('FOIR_CHECK', 'DebtBurdenCalculator', {
+          declared_monthly_income: incomeVal,
+          foir_percent: foir.foir_percent,
+          exceeds_50_percent: foir.exceeds_50_percent
+        });
       });
     }
 
@@ -1621,6 +1671,32 @@
           </div>
         </div>
 
+        <!-- QR Code Take-Home Receipt -->
+        ${(typeof window !== 'undefined' && window.location && window.location.protocol !== 'file:') ? `
+          <div class="qr-receipt-card" id="qr-receipt-card">
+            <img
+              id="s5-qr-img"
+              class="qr-receipt-img"
+              src="/api/qr/${encodeURIComponent(finalRecord.session_id)}"
+              alt="QR Code for Borrower Take-Home KFS Receipt"
+            />
+            <div class="qr-receipt-meta">
+              <div class="qr-receipt-title"><i class="fa-solid fa-qrcode"></i> Scan Take-Home Receipt &amp; Audio Replay</div>
+              <div class="text-xs text-muted">Borrowers can scan this QR code anytime to view verified KFS terms and replay their audio summary on their own phone.</div>
+              <a
+                id="s5-receipt-link"
+                class="qr-receipt-link"
+                href="/receipt/${encodeURIComponent(finalRecord.session_id)}"
+                target="_blank"
+                rel="noopener"
+              >
+                <i class="fa-solid fa-arrow-up-right-from-square"></i>
+                <span>Open Take-Home Receipt</span>
+              </a>
+            </div>
+          </div>
+        ` : ''}
+
         <!-- JSON Output Viewer with Copy & SHA-256 Integrity Verification -->
         <div class="json-viewer-section">
           <div class="json-header">
@@ -1728,6 +1804,8 @@
     if (restartBtn) {
       restartBtn.addEventListener('click', () => {
         state.sessionId = generateSessionId();
+        state.consentGiven = false;
+        state.consentTimestamp = null;
         state.replaysTriggered = 0;
         state.qaInteractions = [];
         state.qaThread = [];
@@ -1799,6 +1877,7 @@
         apr_mismatch_warning: summary.apr_mismatch_warning,
         apr_mismatch_message: summary.apr_mismatch_message
       } : null,
+      foir_analysis: summary && summary.foir ? summary.foir : null,
       regulatory_baselines: Array.from(baselines),
       user_transcript: transcript,
       replays_triggered: st.replaysTriggered || 0,
@@ -1988,6 +2067,51 @@
           </div>
           <div class="mt-2 text-xs text-muted">
             Installed Languages (${diag.totalVoicesInstalled} voices): ${escapeHtml(diag.installedLanguages.slice(0, 15).join(', '))}
+          </div>
+        </div>
+      `;
+    } else if (state.inspectorTab === 'lender-roi') {
+      const kfsCostPerLoan = 10;
+      const traditionalCallCost = 85;
+      const netSavingsPerLoan = traditionalCallCost - kfsCostPerLoan;
+      const savingsPct = ((netSavingsPerLoan / traditionalCallCost) * 100).toFixed(1);
+      const monthlyLoans = 10000;
+      const monthlyNetSavings = netSavingsPerLoan * monthlyLoans;
+      const feeToLoanPct = ((kfsCostPerLoan / Math.max(1, kfs.loan_amount)) * 100).toFixed(2);
+      const isEscalated = Boolean(state.humanAgentNeeded);
+
+      content.innerHTML = `
+        <div class="inspector-pane" id="inspector-roi-pane">
+          <div class="inspector-pane-title"><i class="fa-solid fa-indian-rupee-sign"></i> Lender B2B ROI vs ₹${kfsCostPerLoan}/Loan Fee</div>
+          <p class="text-xs text-muted mb-2">Automated pre-disbursal voice consent replaces 100% manual regional calling with deterministic triage — routing only escalated loans to human officers.</p>
+          <div class="roi-grid">
+            <div class="roi-card">
+              <span>KFS Vaani Fee / Loan</span>
+              <strong style="color:#38bdf8;">${fmtRupees(kfsCostPerLoan)}</strong>
+            </div>
+            <div class="roi-card">
+              <span>Manual Call Center Avg</span>
+              <strong style="color:#fbbf24;">${fmtRupees(traditionalCallCost)}</strong>
+            </div>
+            <div class="roi-card">
+              <span>Net Savings / Loan</span>
+              <strong>${fmtRupees(netSavingsPerLoan)} (${savingsPct}%)</strong>
+            </div>
+            <div class="roi-card">
+              <span>10,000 Loans/Mo Savings</span>
+              <strong>${fmtRupees(monthlyNetSavings)}/mo</strong>
+            </div>
+            <div class="roi-card">
+              <span>Fee % of ${fmtRupees(kfs.loan_amount)} Loan</span>
+              <strong style="color:#38bdf8;">${feeToLoanPct}%</strong>
+            </div>
+            <div class="roi-card">
+              <span>Current Session Triage</span>
+              <strong style="color:${isEscalated ? '#fbbf24' : '#34d399'};">${isEscalated ? 'Human Handoff' : '100% Straight-Through'}</strong>
+            </div>
+          </div>
+          <div class="text-xs text-muted">
+            Also cuts RBI Ombudsman (14448) mis-selling disputes and Early Payment Defaults via immutable SHA-256 teach-back logs &amp; QR borrower receipts.
           </div>
         </div>
       `;
