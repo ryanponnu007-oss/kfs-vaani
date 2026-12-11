@@ -441,14 +441,6 @@
           <div class="borrower-footer">
             <span><i class="fa-solid fa-building-columns"></i> ${kfs.lender_name} · ${fmtRupees(kfs.loan_amount)}</span>
           </div>
-          <div class="kfs-scan-strip">
-            <span class="text-xs text-muted"><i class="fa-solid fa-file-shield"></i> Have your own KFS photo/PDF?</span>
-            <button type="button" id="s1-upload-kfs-btn" class="btn btn-outline btn-xs">
-              <i class="fa-solid fa-camera"></i> Upload / Scan KFS Paper
-            </button>
-            <input type="file" id="s1-kfs-file-input" accept=".jpg,.jpeg,.png,.pdf,image/jpeg,image/png,application/pdf" hidden>
-          </div>
-          ${state.kfsScanStatus ? `<div id="s1-scan-status" class="kfs-scan-status">${escapeHtml(state.kfsScanStatus)}</div>` : ''}
         </div>
 
         <!-- Audio Recording Consent Toggle (MANDATORY) -->
@@ -508,17 +500,6 @@
           consentGiven: state.consentGiven,
           timestamp: state.consentTimestamp
         });
-      });
-    }
-
-    const uploadBtn = container.querySelector('#s1-upload-kfs-btn');
-    const fileInput = container.querySelector('#s1-kfs-file-input');
-    if (uploadBtn && fileInput) {
-      uploadBtn.addEventListener('click', () => fileInput.click());
-      fileInput.addEventListener('change', () => {
-        if (fileInput.files && fileInput.files[0]) {
-          uploadKfsDocument(fileInput.files[0]);
-        }
       });
     }
 
