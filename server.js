@@ -118,12 +118,12 @@ function buildAllowedNumbersSet(kfs, summary, lateTable) {
 }
 
 /**
- * Validate every number in AI display_text & headline against verified deterministic numbers.
- * Rejects any reply containing unverified rupee figures, percentages, or day counts.
+ * Validate every number in AI headline, display_text & spoken_text against verified deterministic numbers.
+ * Rejects any reply containing unverified rupee figures, percentages, or day counts (and masked PII digits).
  */
 function validateAgentNumbers(aiResult, kfs, summary, lateTable) {
   const allowed = buildAllowedNumbersSet(kfs, summary, lateTable);
-  const textToCheck = `${aiResult.headline || ''} ${aiResult.display_text || ''}`;
+  const textToCheck = `${aiResult.headline || ''} ${aiResult.display_text || ''} ${aiResult.spoken_text || ''}`;
   const foundNumbers = extractNumericTokens(textToCheck);
   const unverified = foundNumbers.filter(n => !allowed.has(n));
   return {
@@ -796,7 +796,7 @@ function createApp(options = {}) {
         if (aiResult) {
           const summary = calculateLoanSummary(activeKfs);
           const lateTable = buildDeterministicLateTable(activeKfs);
-          const guard = validateAgentNumbers(aiResult, activeKfs, summary, lateTable);
+          const guard = validateAgentNumbers(aiResult, redactedKfs, summary, lateTable);
           if (!guard.valid) {
             console.warn('Numeric Hallucination Guard rejected AI reply. Unverified numbers:', guard.unverified);
             return res.json({
@@ -985,14 +985,32 @@ function createApp(options = {}) {
     }
   });
 
+  function maskAuditRecordPii(rec) {
+    if (!rec || typeof rec !== 'object') return rec;
+    const copy = JSON.parse(JSON.stringify(rec));
+    if ('borrower_name' in copy) copy.borrower_name = '[BORROWER_REDACTED]';
+    if ('borrower_phone' in copy) copy.borrower_phone = '[MASKED_PHONE]';
+    if ('borrower_id' in copy) copy.borrower_id = '[BORROWER_ID_REDACTED]';
+    if ('disbursal_bank_account' in copy) copy.disbursal_bank_account = '[MASKED_ACCOUNT]';
+    if (copy.terms_covered && typeof copy.terms_covered === 'object' && 'disbursal_bank_account' in copy.terms_covered) {
+      copy.terms_covered.disbursal_bank_account = '[MASKED_ACCOUNT]';
+    }
+    return copy;
+  }
+
   app.get('/api/audit', (req, res) => {
     try {
+      const expectedToken = String(process.env.LENDER_AUDIT_TOKEN || process.env.DASHBOARD_PIN || '').trim();
+      const suppliedToken = String(req.headers['x-audit-token'] || req.query.pin || '').trim();
+      const authorizedFullView = Boolean(expectedToken && suppliedToken && suppliedToken === expectedToken);
+
       if (!fs.existsSync(auditFile)) {
-        return res.json({ count: 0, records: [] });
+        return res.json({ count: 0, pii_masked: !authorizedFullView, records: [] });
       }
       const parsed = JSON.parse(fs.readFileSync(auditFile, 'utf8'));
       const records = Array.isArray(parsed) ? parsed : [];
-      return res.json({ count: records.length, records });
+      const outputRecords = authorizedFullView ? records : records.map(maskAuditRecordPii);
+      return res.json({ count: outputRecords.length, pii_masked: !authorizedFullView, records: outputRecords });
     } catch (err) {
       return res.status(500).json({ count: 0, records: [], error: err.message });
     }
@@ -1067,7 +1085,14 @@ function createApp(options = {}) {
     const ttsLang = ['ml', 'ta', 'hi', 'en'].includes(langCode) ? langCode : 'en';
     const isHeld = record.disbursal_status === 'HOLD_FOR_HUMAN_AGENT';
 
-    const replayText = `KFS Vaani receipt for ${record.borrower_name || 'borrower'}. Loan amount ${terms.loan_amount || 0} rupees, processing fee ${terms.processing_fee || 0} rupees, cash reaching your bank ${terms.net_disbursed || 0} rupees, monthly EMI ${terms.monthly_emi || 0} rupees for ${terms.tenure_months || 0} months. Late fee is ${terms.late_fee_per_day || 0} rupees per day and foreclosure charge is ${terms.foreclosure_charge || 0} rupees.`;
+    let replayText = `KFS Vaani receipt for ${record.borrower_name || 'borrower'}. Loan amount ${terms.loan_amount || 0} rupees, processing fee ${terms.processing_fee || 0} rupees, cash reaching your bank ${terms.net_disbursed || 0} rupees, monthly EMI ${terms.monthly_emi || 0} rupees for ${terms.tenure_months || 0} months. Late fee is ${terms.late_fee_per_day || 0} rupees per day and foreclosure charge is ${terms.foreclosure_charge || 0} rupees.`;
+    if (ttsLang === 'ml') {
+      replayText = `കെ എഫ് എസ് വാണി രസീത്. മൊത്തം വായ്പ തുക ${terms.loan_amount || 0} രൂപ, പ്രോസസ്സിംഗ് ഫീസ് ${terms.processing_fee || 0} രൂപ, ബാങ്കിൽ എത്തുന്ന തുക ${terms.net_disbursed || 0} രൂപ, പ്രതിമാസ തവണ ${terms.monthly_emi || 0} രൂപ, കാലാവധി ${terms.tenure_months || 0} മാസം. വൈകിയാൽ ദിവസേന ${terms.late_fee_per_day || 0} രൂപ പിഴ, ഫോർക്ലോഷർ ചാർജ് ${terms.foreclosure_charge || 0} രൂപ.`;
+    } else if (ttsLang === 'hi') {
+      replayText = `केएफएस वाणी रसीद। कुल लोन राशि ${terms.loan_amount || 0} रुपये, प्रोसेसिंग फीस ${terms.processing_fee || 0} रुपये, बैंक खाते में आने वाली राशि ${terms.net_disbursed || 0} रुपये, मासिक किस्त ${terms.monthly_emi || 0} रुपये, अवधि ${terms.tenure_months || 0} महीने। विलंब शुल्क ${terms.late_fee_per_day || 0} रुपये प्रतिदिन और फोरक्लोजर शुल्क ${terms.foreclosure_charge || 0} रुपये है।`;
+    } else if (ttsLang === 'ta') {
+      replayText = `KFS வாணி ரசீது. மொத்த கடன் தொகை ${terms.loan_amount || 0} ரூபாய், செயலாக்கக் கட்டணம் ${terms.processing_fee || 0} ரூபாய், வங்கியில் சேரும் பணம் ${terms.net_disbursed || 0} ரூபாய், மாதத் தவணை ${terms.monthly_emi || 0} ரூபாய், கால அளவு ${terms.tenure_months || 0} மாதங்கள். தாமதக் கட்டணம் நாள் ஒன்றுக்கு ${terms.late_fee_per_day || 0} ரூபாய், முன்கூட்டியே அடைப்பு கட்டணம் ${terms.foreclosure_charge || 0} ரூபாய்.`;
+    }
 
     const html = `<!DOCTYPE html>
 <html lang="${escapeHtmlServer(ttsLang)}">

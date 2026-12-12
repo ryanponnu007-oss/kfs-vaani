@@ -246,20 +246,29 @@
 
   /**
    * Parse English number phrases from 1 to 365 using strict word boundaries.
-   * Returns null if no number is found (never false-matches "someone", "money", "extension").
+   * Requires a day/period context (day word, preposition like for/by/after, or short reply)
+   * and explicitly rejects non-day nouns ("one EMI", "one loan", "ten rupees").
    */
   function parseEnglishNumberWords(lowerText) {
     // Duration idioms first
-    if (/(?:^|[^a-z])(?:a|one)\s+week(?:$|[^a-z])/i.test(lowerText)) return 7;
+    if (/(?:^|[^a-z])(?:a|one)\s+weeks?(?:$|[^a-z])/i.test(lowerText)) return 7;
     if (/(?:^|[^a-z])two\s+weeks(?:$|[^a-z])/i.test(lowerText)) return 14;
     if (/(?:^|[^a-z])three\s+weeks(?:$|[^a-z])/i.test(lowerText)) return 21;
     if (/(?:^|[^a-z])four\s+weeks(?:$|[^a-z])/i.test(lowerText)) return 28;
-    if (/(?:^|[^a-z])(?:a|one)\s+month(?:$|[^a-z])/i.test(lowerText)) return 30;
+    if (/(?:^|[^a-z])(?:a|one)\s+months?(?:$|[^a-z])/i.test(lowerText)) return 30;
     if (/(?:^|[^a-z])two\s+months(?:$|[^a-z])/i.test(lowerText)) return 60;
     if (/(?:^|[^a-z])three\s+months(?:$|[^a-z])/i.test(lowerText)) return 90;
 
     // Tokenize words cleanly on non-alphanumeric boundaries
     const tokens = lowerText.replace(/-/g, ' ').split(/[^a-z0-9]+/).filter(Boolean);
+    const NON_DAY_UNITS = new Set([
+      'emi', 'emis', 'installment', 'installments', 'instalment', 'instalments',
+      'payment', 'payments', 'loan', 'loans', 'rupee', 'rupees', 'rs', 'inr',
+      'percent', 'percentage', 'person', 'people', 'bank', 'account', 'question',
+      'time', 'times', 'month', 'months'
+    ]);
+    const DAY_UNITS = new Set(['day', 'days', 'din', 'divasam', 'naal', 'naatkal', 'week', 'weeks']);
+    const LEAD_PREPOSITIONS = new Set(['for', 'by', 'after', 'late', 'delay', 'delayed', 'overdue']);
     let best = null;
 
     for (let i = 0; i < tokens.length; i++) {
@@ -302,8 +311,21 @@
 
         const val = total + current;
         if (matchedAny && val >= 1 && val <= 365) {
-          best = val;
-          break;
+          const nextTok = tokens[j] || '';
+          const nextNextTok = tokens[j + 1] || '';
+          const prevTok = tokens[i - 1] || '';
+          // Reject "one EMI", "two installments", "five rupees", etc.
+          if (NON_DAY_UNITS.has(nextTok) || (nextTok === 'late' && NON_DAY_UNITS.has(nextNextTok))) {
+            i = Math.max(i, j - 1);
+            continue;
+          }
+          const hasDayUnit = DAY_UNITS.has(nextTok) || DAY_UNITS.has(prevTok) || DAY_UNITS.has(nextNextTok);
+          const hasLeadPrep = LEAD_PREPOSITIONS.has(prevTok);
+          const isShortStandaloneReply = tokens.length <= 2 && tokens[0] === tokens[i];
+          if (hasDayUnit || hasLeadPrep || isShortStandaloneReply) {
+            best = val;
+            break;
+          }
         }
       }
     }
@@ -334,14 +356,20 @@
       if (months >= 1 && months <= 12) return months * 30;
     }
 
-    // 2. Explicit digits (1 to 365). Avoid ordinal dates like "10th" unless followed by "day"
+    // 2. Explicit digits (1 to 365). Skip non-day quantities like "1 EMI" or calendar ordinals "10th"
     const digitMatches = trimmed.match(/\b\d+\b/g);
     if (digitMatches) {
+      let searchFrom = 0;
       for (const rawNum of digitMatches) {
-        const idx = trimmed.indexOf(rawNum);
-        const after = trimmed.slice(idx + rawNum.length, idx + rawNum.length + 3).toLowerCase();
+        const idx = trimmed.indexOf(rawNum, searchFrom);
+        searchFrom = idx + rawNum.length;
+        const afterText = trimmed.slice(idx + rawNum.length).trimStart().toLowerCase();
+        if (/^(emi|emis|installment|installments|instalment|instalments|payment|payments|loan|loans|rupee|rupees|rs\.?|inr|%)\b/i.test(afterText)) {
+          continue;
+        }
+        const afterImmediate = trimmed.slice(idx + rawNum.length, idx + rawNum.length + 3).toLowerCase();
         // Skip calendar ordinals like "5th" or "10th" when not paired with day words
-        if (/^(st|nd|rd|th)\b/.test(after) && !/\b(day|days|din|divasam|naal)\b/i.test(lower)) {
+        if (/^(st|nd|rd|th)\b/.test(afterImmediate) && !/\b(day|days|din|divasam|naal)\b/i.test(lower)) {
           continue;
         }
         const val = parseInt(rawNum, 10);
@@ -349,13 +377,19 @@
       }
     }
 
-    // 3. English word-number parser with strict word boundaries
+    // 3. English word-number parser with strict word boundaries & day/preposition guard
     const enDays = parseEnglishNumberWords(lower);
     if (enDays !== null) return enDays;
 
     // 4. Unicode Malayalam / Hindi / Tamil number phrases (longest first)
+    // Skip "ഒരു തവണ/EMI" or "एक किस्त/EMI" or "ஒரு தவணை/EMI"
     for (const [phrase, val] of UNICODE_NUMBER_PHRASES) {
-      if (lower.includes(phrase)) {
+      const idx = lower.indexOf(phrase);
+      if (idx !== -1) {
+        const afterPhrase = lower.slice(idx + phrase.length).trim();
+        if (/^(emi|ഇ\.?\s*എം\.?\s*ഐ|തവണ|വായ്പ|किस्त|ईएमआई|लोन|தவணை|கடன்|இஎம்ஐ)/i.test(afterPhrase)) {
+          continue;
+        }
         return val;
       }
     }
@@ -365,6 +399,8 @@
       .sort((a, b) => b[0].length - a[0].length);
     for (const [word, val] of romanizedEntries) {
       if (hasAsciiWord(lower, word)) {
+        const matchRe = new RegExp(`(?:^|[^a-z0-9])${word}\\s+(emi|kist|thavana|loan)`, 'i');
+        if (matchRe.test(lower)) continue;
         return val;
       }
     }
@@ -491,13 +527,41 @@
   }
 
   /**
-   * Parse a single spoken rupee amount for Screen 4 single-question teach-back (deterministic)
+   * Parse a single spoken rupee amount for Screen 4 single-question teach-back (deterministic).
+   * Handles multi-number explanations like "3 days times 150 is 450" -> 450 (not 3).
    * @param {string} text
+   * @param {number|null} [expectedAmount]
    * @returns {number|null}
    */
-  function parseSpokenAmount(text) {
+  function parseSpokenAmount(text, expectedAmount = null) {
     const all = extractAllSpokenAmounts(text);
-    return all.length > 0 ? all[0] : null;
+    if (all.length === 0) return null;
+    if (expectedAmount !== null && expectedAmount !== undefined) {
+      const expectedNum = Number(expectedAmount);
+      if (Number.isFinite(expectedNum) && all.includes(expectedNum)) {
+        return expectedNum;
+      }
+    }
+    const raw = String(text || '');
+    const resultMatches = raw.match(/(?:is|=|equals?|total(?:s|ing)?|pay|answer|₹|rs\.?|rupees?)\s*[:-]?\s*(\d[\d,]*)/gi);
+    if (resultMatches && resultMatches.length > 0) {
+      const lastClause = resultMatches[resultMatches.length - 1];
+      const numMatch = lastClause.match(/(\d[\d,]*)/);
+      if (numMatch) {
+        const parsed = parseInt(numMatch[1].replace(/,/g, ''), 10);
+        if (Number.isFinite(parsed) && all.includes(parsed)) return parsed;
+      }
+    }
+    const currencyMatches = raw.match(/(\d[\d,]*)\s*(?:rupees?|rs\.?|രൂപ|रुपये|रुपए|ரூபாய்)/gi);
+    if (currencyMatches && currencyMatches.length > 0) {
+      const lastClause = currencyMatches[currencyMatches.length - 1];
+      const numMatch = lastClause.match(/(\d[\d,]*)/);
+      if (numMatch) {
+        const parsed = parseInt(numMatch[1].replace(/,/g, ''), 10);
+        if (Number.isFinite(parsed) && all.includes(parsed)) return parsed;
+      }
+    }
+    return all.length > 1 ? Math.max(...all) : all[0];
   }
 
   /**
@@ -760,31 +824,49 @@
 
     // 2. Check Intent: Early Closure / Foreclosure Charge
     if (hasForeclosureIntent) {
-      const fCharge = fmtRupees(kfs.foreclosure_charge);
-      let headline = `Pre-closure / Foreclosure Charge: ${fCharge} (Free)`;
-      let displayText = `You can close or prepay your loan at any time with ZERO pre-closure penalty. Foreclosure charge is strictly ${fCharge} as per RBI guidelines.`;
-      let spokenText = kfs.foreclosure_charge === 0
+      const fChargeNum = Number(kfs.foreclosure_charge || 0);
+      const isZeroForeclosure = fChargeNum === 0;
+      const fCharge = fmtRupees(fChargeNum);
+      let headline = isZeroForeclosure
+        ? `Pre-closure / Foreclosure Charge: ${fCharge} (Free)`
+        : `Pre-closure / Foreclosure Charge: ${fCharge}`;
+      let displayText = isZeroForeclosure
+        ? `You can close or prepay your loan at any time with ZERO pre-closure penalty. Foreclosure charge is strictly ${fCharge} as per RBI guidelines (DOR.MCS.REC.281).`
+        : `You can prepay or foreclose your loan early with a disclosed foreclosure charge of ${fCharge} as stated in your KFS.`;
+      let spokenText = isZeroForeclosure
         ? "There is zero foreclosure fee. You can close or prepay your loan at any time with no prepayment penalty."
-        : `The foreclosure charge is ${kfs.foreclosure_charge} rupees.`;
+        : `The disclosed foreclosure charge is ${fChargeNum} rupees.`;
 
       if (langCode === "ml") {
-        headline = `മുൻകൂട്ടി അടച്ചുതീർക്കൽ ചാർജ്: ${fCharge} (പൂർണ്ണമായും സൗജന്യം)`;
-        displayText = `ഈ വായ്പ കാലാവധിക്ക് മുൻപ് എപ്പോൾ വേണമെങ്കിലും അധിക ചാർജുകൾ ഇല്ലാതെ പൂർണ്ണമായി അടച്ചുതീർക്കാം. ഫോർക്ലോഷർ ചാർജ് പൂജ്യമാണ് (${fCharge}).`;
-        spokenText = kfs.foreclosure_charge === 0
+        headline = isZeroForeclosure
+          ? `മുൻകൂട്ടി അടച്ചുതീർക്കൽ ചാർജ്: ${fCharge} (പൂർണ്ണമായും സൗജന്യം)`
+          : `മുൻകൂട്ടി അടച്ചുതീർക്കൽ ചാർജ്: ${fCharge}`;
+        displayText = isZeroForeclosure
+          ? `ഈ വായ്പ കാലാവധിക്ക് മുൻപ് എപ്പോൾ വേണമെങ്കിലും അധിക ചാർജുകൾ ഇല്ലാതെ പൂർണ്ണമായി അടച്ചുതീർക്കാം. ഫോർക്ലോഷർ ചാർജ് പൂജ്യമാണ് (${fCharge}).`
+          : `ഈ വായ്പ കാലാവധിക്ക് മുൻപ് അടച്ചുതീർക്കുമ്പോൾ KFS പ്രകാരം ${fCharge} ഫോർക്ലോഷർ ചാർജ് ബാധകമാണ്.`;
+        spokenText = isZeroForeclosure
           ? "വായ്പ മുൻകൂട്ടി അടച്ചുതീർക്കുന്നതിന് യാതൊരുവിധ പിഴയോ ഫീസോ ഇല്ല. ഫോർക്ലോഷർ ചാർജ് പൂജ്യം രൂപയാണ്."
-          : `ഫോർക്ലോഷർ ചാർജ് ${kfs.foreclosure_charge} രൂപയാണ്.`;
+          : `ഫോർക്ലോഷർ ചാർജ് ${fChargeNum} രൂപയാണ്.`;
       } else if (langCode === "hi") {
-        headline = `समय पूर्व बंद करने का शुल्क: ${fCharge} (शून्य)`;
-        displayText = `आप इस लोन को कभी भी बिना किसी अतिरिक्त शुल्क के समय से पहले बंद कर सकते हैं। फोरक्लोजर शुल्क ${fCharge} है।`;
-        spokenText = kfs.foreclosure_charge === 0
+        headline = isZeroForeclosure
+          ? `समय पूर्व बंद करने का शुल्क: ${fCharge} (शून्य)`
+          : `समय पूर्व बंद करने का शुल्क: ${fCharge}`;
+        displayText = isZeroForeclosure
+          ? `आप इस लोन को कभी भी बिना किसी अतिरिक्त शुल्क के समय से पहले बंद कर सकते हैं। फोरक्लोजर शुल्क ${fCharge} है।`
+          : `आप इस लोन को समय से पहले बंद कर सकते हैं; KFS के अनुसार फोरक्लोजर शुल्क ${fCharge} लागू होगा।`;
+        spokenText = isZeroForeclosure
           ? "लोन को समय से पहले बंद करने पर कोई पेनल्टी नहीं है। फोरक्लोजर चार्ज बिल्कुल शून्य रुपये है।"
-          : `फोरक्लोजर चार्ज ${kfs.foreclosure_charge} रुपये है।`;
+          : `फोरक्लोजर चार्ज ${fChargeNum} रुपये है।`;
       } else if (langCode === "ta") {
-        headline = `முன்கூட்டியே கடனை முடிக்க கட்டணம்: ${fCharge}`;
-        displayText = `எந்தவித கூடுதல் கட்டணமும் இன்றி நீங்கள் எப்போது வேண்டுமானாலும் கடனை முழுமையாக அடைக்கலாம். இதற்கான கட்டணம் பூஜ்ஜியம் (${fCharge}).`;
-        spokenText = kfs.foreclosure_charge === 0
+        headline = isZeroForeclosure
+          ? `முன்கூட்டியே கடனை முடிக்க கட்டணம்: ${fCharge}`
+          : `முன்கூட்டியே கடனை முடிக்க கட்டணம்: ${fCharge}`;
+        displayText = isZeroForeclosure
+          ? `எந்தவித கூடுதல் கட்டணமும் இன்றி நீங்கள் எப்போது வேண்டுமானாலும் கடனை முழுமையாக அடைக்கலாம். இதற்கான கட்டணம் பூஜ்ஜியம் (${fCharge}).`
+          : `நீங்கள் கடனை முன்கூட்டியே அடைக்கலாம்; KFS ஆவணப்படி இதற்கான கட்டணம் ${fCharge} ஆகும்.`;
+        spokenText = isZeroForeclosure
           ? "கடனை முன்கூட்டியே அடைக்க எந்தக் கட்டணமும் இல்லை. இதற்கான கட்டணம் பூஜ்ஜியம் ரூபாய் ஆகும்."
-          : `முன்கூட்டியே அடைப்பதற்கான கட்டணம் ${kfs.foreclosure_charge} ரூபாய் ஆகும்.`;
+          : `முன்கூட்டியே அடைப்பதற்கான கட்டணம் ${fChargeNum} ரூபாய் ஆகும்.`;
       }
 
       return {
@@ -808,29 +890,40 @@
       const requestedDays = extractDays(query);
       const effApr = calcSummary(kfs).effective_apr_percent;
       const netFmt = fmtRupees(kfs.net_disbursed);
+      const isZeroForeclosure = Number(kfs.foreclosure_charge || 0) === 0;
+      const feePolicy = String(kfs.processing_fee_retention_policy || 'proportionate_retained').toLowerCase();
 
       if (requestedDays !== null) {
         const payoff = calcCoolingOff(requestedDays, kfs);
         const totalPayFmt = fmtRupees(payoff.totalPayoff);
         const propIntFmt = fmtRupees(payoff.proportionateInterest);
+        const retainedFeeFmt = fmtRupees(payoff.retainedProcessingFee);
+        const refundedFeeFmt = fmtRupees(payoff.refundedProcessingFee);
 
         if (!payoff.withinCoolingOff) {
+          const fCharge = fmtRupees(kfs.foreclosure_charge);
           let outHead = `Beyond ${cDays}-Day Cooling-Off Window (${requestedDays} Days Held)`;
-          let outDesc = `The ${cDays}-day cooling-off window has ended for ${requestedDays} days held, so regular foreclosure applies (foreclosure penalty: ${fmtRupees(kfs.foreclosure_charge)}). Under RBI rules, cooling-off exit applies within ${cDays} days by returning disbursed principal (${netFmt}) + proportionate APR with ₹0 penalty.`;
-          let outSpoken = `${requestedDays} days is beyond the ${cDays}-day cooling-off window. However, your foreclosure charge is still ${kfs.foreclosure_charge} rupees.`;
+          let outDesc = `The ${cDays}-day cooling-off window has ended for ${requestedDays} days held, so regular foreclosure applies (foreclosure penalty: ${fCharge}). Under DOR.CRE.REC.266 §11(2), cooling-off exit applies within ${cDays} days by returning disbursed principal (${netFmt}) + proportionate APR with ₹0 penalty.`;
+          let outSpoken = `${requestedDays} days is beyond the ${cDays}-day cooling-off window. Regular foreclosure charge is ${Number(kfs.foreclosure_charge || 0)} rupees.`;
 
           if (langCode === "ml") {
             outHead = `${cDays} ദിവസത്തെ കൂളിംഗ്-ഓഫ് കാലാവധിക്ക് ശേഷമാണ് (${requestedDays} ദിവസം)`;
-            outDesc = `${requestedDays} ദിവസം ${cDays} ദിവസത്തെ കൂളിംഗ്-ഓഫ് പരിധിക്ക് പുറത്താണ്. എങ്കിലും മുൻകൂട്ടി അടച്ചുതീർക്കൽ ചാർജ് ${fmtRupees(kfs.foreclosure_charge)} ആണ്.`;
-            outSpoken = `${requestedDays} ദിവസം കൂളിംഗ് ഓഫ് കാലാവധിക്ക് ശേഷമാണ്. എങ്കിലും ഫോർക്ലോഷർ ചാർജ് പൂജ്യം രൂപയാണ്.`;
+            outDesc = `${requestedDays} ദിവസം ${cDays} ദിവസത്തെ കൂളിംഗ്-ഓഫ് പരിധിക്ക് പുറത്താണ്. സാധാരണ ഫോർക്ലോഷർ ചാർജ് ${fCharge} ആണ്.`;
+            outSpoken = isZeroForeclosure
+              ? `${requestedDays} ദിവസം കൂളിംഗ് ഓഫ് കാലാവധിക്ക് ശേഷമാണ്. എങ്കിലും ഫോർക്ലോഷർ ചാർജ് പൂജ്യം രൂപയാണ്.`
+              : `${requestedDays} ദിവസം കൂളിംഗ് ഓഫ് കാലാവധിക്ക് ശേഷമാണ്. ഫോർക്ലോഷർ ചാർജ് ${Number(kfs.foreclosure_charge)} രൂപയാണ്.`;
           } else if (langCode === "hi") {
             outHead = `${cDays}-दिन कूलिंग-ऑफ अवधि से अधिक (${requestedDays} दिन)`;
-            outDesc = `${requestedDays} दिन ${cDays}-दिन की कूलिंग-ऑफ अवधि से बाहर हैं, लेकिन फोरक्लोजर शुल्क अभी भी ${fmtRupees(kfs.foreclosure_charge)} है।`;
-            outSpoken = `${requestedDays} दिन कूलिंग ऑफ अवधि से अधिक हैं, लेकिन समय पूर्व बंद करने का शुल्क शून्य रुपये है।`;
+            outDesc = `${requestedDays} दिन ${cDays}-दिन की कूलिंग-ऑफ अवधि से बाहर हैं; सामान्य फोरक्लोजर शुल्क ${fCharge} लागू होगा।`;
+            outSpoken = isZeroForeclosure
+              ? `${requestedDays} दिन कूलिंग ऑफ अवधि से अधिक हैं, लेकिन समय पूर्व बंद करने का शुल्क शून्य रुपये है।`
+              : `${requestedDays} दिन कूलिंग ऑफ अवधि से अधिक हैं; फोरक्लोजर शुल्क ${Number(kfs.foreclosure_charge)} रुपये है।`;
           } else if (langCode === "ta") {
             outHead = `${cDays} நாள் கூலிங்-ஆஃப் அவகாசத்திற்குப் பிறகு (${requestedDays} நாட்கள்)`;
-            outDesc = `${requestedDays} நாட்கள் ${cDays} நாள் கூலிங்-ஆஃப் அவகாசத்தை தாண்டிவிட்டாலும், முன்கூட்டியே அடைக்கும் கட்டணம் ${fmtRupees(kfs.foreclosure_charge)} மட்டுமே.`;
-            outSpoken = `${requestedDays} நாட்கள் கூலிங் ஆஃப் காலத்திற்குப் பிறகானவை. ஆனாலும் முன்கூட்டியே அடைக்க கட்டணம் பூஜ்ஜியம் ரூபாய்.`;
+            outDesc = `${requestedDays} நாட்கள் ${cDays} நாள் கூலிங்-ஆஃப் அவகாசத்தை தாண்டிவிட்டன; முன்கூட்டியே அடைக்கும் கட்டணம் ${fCharge} ஆகும்.`;
+            outSpoken = isZeroForeclosure
+              ? `${requestedDays} நாட்கள் கூலிங் ஆஃப் காலத்திற்குப் பிறகானவை. ஆனாலும் முன்கூட்டியே அடைக்க கட்டணம் பூஜ்ஜியம் ரூபாய்.`
+              : `${requestedDays} நாட்கள் கூலிங் ஆஃப் காலத்திற்குப் பிறகானவை; முன்கூட்டியே அடைப்புக் கட்டணம் ${Number(kfs.foreclosure_charge)} ரூபாய்.`;
           }
 
           return {
@@ -842,27 +935,31 @@
             headline: outHead,
             display_text: outDesc,
             spoken_text: outSpoken,
-            badge: `RBI Cooling-Off (${cDays} Days Window)`,
+            badge: `RBI Cooling-Off (DOR.CRE.REC.266 §11(2))`,
             icon: "fa-shield-halved"
           };
         }
 
+        const feeClauseEn = payoff.retainedProcessingFee > 0
+          ? ` + pro-rata processing fee ${retainedFeeFmt} (${refundedFeeFmt} refunded)`
+          : (kfs.processing_fee > 0 ? ` (${refundedFeeFmt} upfront fee refunded in full)` : '');
+
         let headline = `Cancel After ${requestedDays} ${requestedDays === 1 ? 'Day' : 'Days'}: Return ${totalPayFmt} (₹0 Penalty)`;
-        let displayText = `Within your ${cDays}-day RBI cooling-off window, you can exit by returning the disbursed principal (${netFmt}) + proportionate APR for ${requestedDays} ${requestedDays === 1 ? 'day' : 'days'} (${propIntFmt} at ${effApr}% p.a.) with ₹0 penalty.`;
-        let spokenText = `If you cancel after ${requestedDays} days, under RBI cooling-off rules you return the disbursed principal of ${kfs.net_disbursed} rupees plus ${payoff.proportionateInterest} rupees proportionate APR interest, totaling ${payoff.totalPayoff} rupees with zero penalty.`;
+        let displayText = `Within your ${cDays}-day RBI cooling-off window (DOR.CRE.REC.266 §11(2)), you can exit by returning disbursed principal (${netFmt}) + proportionate APR for ${requestedDays} ${requestedDays === 1 ? 'day' : 'days'} (${propIntFmt} at ${effApr}% p.a.)${feeClauseEn} with ₹0 penalty. Total payoff: ${totalPayFmt}.`;
+        let spokenText = `If you cancel after ${requestedDays} days, under RBI cooling-off rules you return a total of ${payoff.totalPayoff} rupees including proportionate APR interest with zero penalty.`;
 
         if (langCode === "ml") {
           headline = `${requestedDays} ദിവസത്തിന് ശേഷം റദ്ദാക്കിയാൽ: ${totalPayFmt} (₹0 പിഴ)`;
-          displayText = `${cDays} ദിവസത്തെ കൂളിംഗ്-ഓഫ് കാലാവധിക്കുള്ളിൽ, ലഭിച്ച മുതൽ (${netFmt}) + ${requestedDays} ദിവസത്തെ ആനുപാതിക APR പലിശ (${propIntFmt} @ ${effApr}%) തിരികെ നൽകി ₹0 പിഴയോടെ വായ്പ റദ്ദാക്കാം.`;
-          spokenText = `${requestedDays} ദിവസത്തിന് ശേഷം റദ്ദാക്കിയാൽ, ലഭിച്ച തുകയായ ${kfs.net_disbursed} രൂപയും ${payoff.proportionateInterest} രൂപ ആനുപാതിക പലിശയും ചേർത്ത് ആകെ ${payoff.totalPayoff} രൂപ നൽകിയാൽ മതി. പിഴ പൂജ്യം രൂപയാണ്.`;
+          displayText = `${cDays} ദിവസത്തെ കൂളിംഗ്-ഓഫ് കാലാവധിക്കുള്ളിൽ (DOR.CRE.REC.266 §11(2)), ലഭിച്ച മുതൽ (${netFmt}) + ${requestedDays} ദിവസത്തെ ആനുപാതിക APR പലിശ (${propIntFmt}) + പ്രൊ-റേറ്റ ഫീസ് (${retainedFeeFmt}; ${refundedFeeFmt} റീഫണ്ട്) ചേർത്ത് ആകെ ${totalPayFmt} നൽകി ₹0 പിഴയോടെ റദ്ദാക്കാം.`;
+          spokenText = `${requestedDays} ദിവസത്തിന് ശേഷം റദ്ദാക്കിയാൽ ആകെ ${payoff.totalPayoff} രൂപ നൽകിയാൽ മതി. പിഴ പൂജ്യം രൂപയാണ്.`;
         } else if (langCode === "hi") {
           headline = `${requestedDays} दिन बाद रद्द करने पर कुल राशि: ${totalPayFmt} (₹0 पेनाल्टी)`;
-          displayText = `${cDays}-दिन की कूलिंग-ऑफ अवधि में, वितरित मूलधन (${netFmt}) + ${requestedDays} दिन का आनुपातिक APR ब्याज (${propIntFmt} @ ${effApr}%) वापस करके ₹0 पेनाल्टी के साथ लोन रद्द कर सकते हैं।`;
-          spokenText = `${requestedDays} दिन बाद लोन रद्द करने पर आपको वितरित मूलधन ${kfs.net_disbursed} रुपये और ${payoff.proportionateInterest} रुपये आनुपातिक ब्याज मिलाकर कुल ${payoff.totalPayoff} रुपये देने होंगे, पेनाल्टी शून्य है।`;
+          displayText = `${cDays}-दिन की कूलिंग-ऑफ अवधि (DOR.CRE.REC.266 §11(2)) में, वितरित मूलधन (${netFmt}) + ${requestedDays} दिन का आनुपातिक APR ब्याज (${propIntFmt}) + आनुपातिक शुल्क (${retainedFeeFmt}; ${refundedFeeFmt} रिफंड) कुल ${totalPayFmt} देकर ₹0 पेनाल्टी पर रद्द कर सकते हैं।`;
+          spokenText = `${requestedDays} दिन बाद लोन रद्द करने पर आपको कुल ${payoff.totalPayoff} रुपये देने होंगे, पेनाल्टी शून्य है।`;
         } else if (langCode === "ta") {
           headline = `${requestedDays} நாட்களுக்குப் பிறகு ரத்து செய்தால்: ${totalPayFmt} (₹0 அபராதம்)`;
-          displayText = `${cDays} நாள் கூலிங்-ஆஃப் அவகாசத்தில், வழங்கப்பட்ட அசல் (${netFmt}) + ${requestedDays} நாட்களுக்கான விகிதாச்சார APR வட்டி (${propIntFmt} @ ${effApr}%) மட்டும் செலுத்தி ₹0 அபராதத்துடன் ரத்து செய்யலாம்.`;
-          spokenText = `${requestedDays} நாட்களுக்குப் பிறகு ரத்து செய்தால், அசல் ${kfs.net_disbursed} ரூபாய் மற்றும் விகிதாச்சார வட்டி ${payoff.proportionateInterest} ரூபாய் சேர்த்து மொத்தம் ${payoff.totalPayoff} ரூபாய் செலுத்தினால் போதும். அபராதம் பூஜ்ஜியம் ரூபாய்.`;
+          displayText = `${cDays} நாள் கூலிங்-ஆஃப் அவகாசத்தில் (DOR.CRE.REC.266 §11(2)), வழங்கப்பட்ட அசல் (${netFmt}) + ${requestedDays} நாட்களுக்கான விகிதாச்சார APR வட்டி (${propIntFmt}) + விகிதாச்சாரக் கட்டணம் (${retainedFeeFmt}; ${refundedFeeFmt} திரும்ப) சேர்த்து மொத்தம் ${totalPayFmt} செலுத்தி ₹0 அபராதத்துடன் ரத்து செய்யலாம்.`;
+          spokenText = `${requestedDays} நாட்களுக்குப் பிறகு ரத்து செய்தால் மொத்தம் ${payoff.totalPayoff} ரூபாய் செலுத்தினால் போதும். அபராதம் பூஜ்ஜியம் ரூபாய்.`;
         }
 
         return {
@@ -885,21 +982,24 @@
         };
       }
 
+      const policyEn = feePolicy === 'refunded_in_full'
+        ? 'full upfront fee refund'
+        : 'proportionate processing fee retention only';
       let headline = `Cooling-Off Period: ${cDays} Calendar Days (₹0 Penalty)`;
-      let displayText = `Under RBI Digital Lending Directions, you have a ${cDays}-day cooling-off window. To exit, return the disbursed principal (${netFmt}) + proportionate APR (${effApr}% p.a.) for the days held with strictly ₹0 penalty.`;
+      let displayText = `Under RBI Digital Lending Master Directions (Nov 28, 2025, DOR.CRE.REC.266 §11(2)), you have a ${cDays}-day cooling-off window. Exit by returning disbursed principal (${netFmt}) + proportionate APR (${effApr}% p.a.) with strictly ₹0 penalty (${policyEn}).`;
       let spokenText = `You have a ${cDays}-day cooling-off period. To exit, simply return the disbursed principal of ${kfs.net_disbursed} rupees plus proportionate APR for the days held, with zero penalty.`;
 
       if (langCode === "ml") {
         headline = `കൂളിംഗ്-ഓഫ് കാലാവധി: ${cDays} ദിവസം (₹0 പിഴ)`;
-        displayText = `പണം ലഭിച്ച് ${cDays} ദിവസത്തിനുള്ളിൽ വായ്പ റദ്ദാക്കാം. ലഭിച്ച മുതൽ (${netFmt}) + കൈവശം വെച്ച ദിവസങ്ങളിലെ ആനുപാതിക APR (${effApr}%) തിരികെ നൽകിയാൽ ₹0 പിഴയോടെ വായ്പ അവസാനിപ്പിക്കാം.`;
+        displayText = `DOR.CRE.REC.266 §11(2) പ്രകാരം പണം ലഭിച്ച് ${cDays} ദിവസത്തിനുള്ളിൽ വായ്പ റദ്ദാക്കാം. ലഭിച്ച മുതൽ (${netFmt}) + കൈവശം വെച്ച ദിവസങ്ങളിലെ ആനുപാതിക APR (${effApr}%) തിരികെ നൽകി ₹0 പിഴയോടെ വായ്പ അവസാനിപ്പിക്കാം.`;
         spokenText = `നിങ്ങൾക്ക് ${cMlWord} ദിവസത്തെ കൂളിംഗ് ഓഫ് കാലാവധിയുണ്ട്. ലഭിച്ച മുതലും ഉപയോഗിച്ച ദിവസങ്ങളിലെ ആനുപാതിക പലിശയും തിരിച്ചടച്ചാൽ പൂജ്യം രൂപ പിഴയോടെ വായ്പ ഒഴിവാക്കാം.`;
       } else if (langCode === "hi") {
         headline = `कूलिंग-ऑफ अवधि: ${cDays} दिन (₹0 पेनाल्टी)`;
-        displayText = `लोन वितरण के बाद ${cDays} दिनों के भीतर आप वितरित मूलधन (${netFmt}) + रखे गए दिनों का आनुपातिक APR (${effApr}%) वापस करके ₹0 पेनाल्टी के साथ लोन रद्द कर सकते हैं।`;
+        displayText = `DOR.CRE.REC.266 §11(2) के तहत लोन वितरण के बाद ${cDays} दिनों के भीतर आप वितरित मूलधन (${netFmt}) + रखे गए दिनों का आनुपातिक APR (${effApr}%) वापस करके ₹0 पेनाल्टी के साथ लोन रद्द कर सकते हैं।`;
         spokenText = `आपको ${cDays} दिन की कूलिंग-ऑफ अवधि मिलती है, जिसमें वितरित मूलधन और उतने दिनों का आनुपातिक ब्याज देकर शून्य पेनाल्टी पर लोन रद्द कर सकते हैं।`;
       } else if (langCode === "ta") {
         headline = `கூலிங்-ஆஃப் அவகாசம்: ${cDays} நாட்கள் (₹0 அபராதம்)`;
-        displayText = `கடன் பெற்ற ${cDays} நாட்களுக்குள் வழங்கப்பட்ட அசல் (${netFmt}) + வைத்திருந்த நாட்களுக்கான விகிதாச்சார APR (${effApr}%) செலுத்தி ₹0 அபராதத்துடன் கடனை ரத்து செய்யலாம்.`;
+        displayText = `DOR.CRE.REC.266 §11(2) விதிப்படி கடன் பெற்ற ${cDays} நாட்களுக்குள் வழங்கப்பட்ட அசல் (${netFmt}) + வைத்திருந்த நாட்களுக்கான விகிதாச்சார APR (${effApr}%) செலுத்தி ₹0 அபராதத்துடன் கடனை ரத்து செய்யலாம்.`;
         spokenText = `உங்களுக்கு ${cTaWord} நாட்கள் கூலிங்-ஆஃப் அவகாசம் உள்ளது. இதில் அசலும் அந்த நாட்களுக்கான விகிதாச்சார வட்டியும் செலுத்தி பூஜ்ஜியம் ரூபாய் அபராதத்தில் ரத்து செய்யலாம்.`;
       }
 
@@ -1063,20 +1163,20 @@
       const feeFmt = fmtRupees(kfs.processing_fee);
       const lateFmt = fmtRupees(kfs.late_fee_per_day);
       let headline = "Zero Hidden Fees (No Fee Outside KFS Can Be Charged)";
-      let displayText = `Under RBI KFS Circular (Apr 15, 2024) & RBI Digital Lending Directions 2025, no fee outside the Key Facts Statement can be charged. Your only disclosed fees are Processing Fee (${feeFmt}), Late Penal Charge (${lateFmt}/day if delayed), and Foreclosure (${fCharge}).`;
+      let displayText = `Under RBI KFS Circular (Apr 15, 2024), Digital Lending Master Directions (Nov 28, 2025, DOR.CRE.REC.266) & Dark Patterns Amendment (Jun 15, 2026, DOR.MCS.REC.102), no fee outside the Key Facts Statement can be charged. Your only disclosed fees are Processing Fee (${feeFmt}), Late Penal Charge (${lateFmt}/day if delayed), and Foreclosure (${fCharge}).`;
       let spokenText = `Under RBI rules, no hidden fee outside your KFS can be charged. Only your disclosed processing fee and late charge apply if delayed.`;
 
       if (langCode === "ml") {
         headline = "രഹസ്യ ഫീസുകളൊന്നുമില്ല (KFS-ന് പുറത്ത് ഫീസ് വാങ്ങാൻ പാടില്ല)";
-        displayText = `RBI KFS സർക്കുലർ പ്രകാരം KFS രേഖയിൽ പറയാത്ത യാതൊരു ഫീസും ഈടാക്കാൻ പാടില്ല. പ്രോസസ്സിംഗ് ഫീസ് (${feeFmt}), വൈകിയാൽ പിഴ (${lateFmt}/ദിവസം), ഫോർക്ലോഷർ (${fCharge}) എന്നിവ മാത്രമേ ഉള്ളൂ.`;
+        displayText = `RBI KFS സർക്കുലർ (DOR.CRE.REC.266 & DOR.MCS.REC.102) പ്രകാരം KFS രേഖയിൽ പറയാത്ത യാതൊരു ഫീസും ഈടാക്കാൻ പാടില്ല. പ്രോസസ്സിംഗ് ഫീസ് (${feeFmt}), വൈകിയാൽ പിഴ (${lateFmt}/ദിവസം), ഫോർക്ലോഷർ (${fCharge}) എന്നിവ മാത്രമേ ഉള്ളൂ.`;
         spokenText = `ആർ ബി ഐ നിയമപ്രകാരം കെ എഫ് എസ് രേഖയ്ക്ക് പുറത്ത് യാതൊരു രഹസ്യ ഫീസും ഈടാക്കാൻ കഴിയില്ല.`;
       } else if (langCode === "hi") {
         headline = "कोई छिपा शुल्क नहीं (KFS के बाहर कोई शुल्क नहीं)";
-        displayText = `आरबीआई KFS परिपत्र (15 अप्रैल 2024) के अनुसार, KFS के बाहर कोई भी अन्य शुल्क नहीं लिया जा सकता। केवल प्रोसेसिंग फीस (${feeFmt}), विलंब शुल्क (${lateFmt}/दिन) और फोरक्लोजर (${fCharge}) ही लागू हैं।`;
+        displayText = `आरबीआई KFS परिपत्र, मास्टर निर्देश (DOR.CRE.REC.266) व डार्क पैटर्न संशोधन (DOR.MCS.REC.102) के अनुसार KFS के बाहर कोई शुल्क नहीं लिया जा सकता। केवल प्रोसेसिंग फीस (${feeFmt}), विलंब शुल्क (${lateFmt}/दिन) और फोरक्लोजर (${fCharge}) ही लागू हैं।`;
         spokenText = `आरबीआई नियमों के अनुसार केएफएस के बाहर कोई भी छिपा शुल्क नहीं लिया जा सकता।`;
       } else if (langCode === "ta") {
         headline = "மறைமுக கட்டணம் இல்லை (KFS-க்கு வெளியே கட்டணம் வசூலிக்க முடியாது)";
-        displayText = `ஆர்பிஐ KFS சுற்றறிக்கைப்படி, KFS ஆவணத்தில் இல்லாத எந்தக் கட்டணத்தையும் வசூலிக்க முடியாது. செயலாக்கக் கட்டணம் (${feeFmt}), தாமத அபராதம் (${lateFmt}/நாள்), மற்றும் முன்கூட்டியே அடைப்பு (${fCharge}) மட்டுமே உள்ளன.`;
+        displayText = `ஆர்பிஐ KFS மற்றும் DOR.CRE.REC.266 / DOR.MCS.REC.102 விதிகளின்படி, KFS ஆவணத்தில் இல்லாத எந்தக் கட்டணத்தையும் வசூலிக்க முடியாது. செயலாக்கக் கட்டணம் (${feeFmt}), தாமத அபராதம் (${lateFmt}/நாள்), மற்றும் முன்கூட்டியே அடைப்பு (${fCharge}) மட்டுமே உள்ளன.`;
         spokenText = `ஆர்பிஐ விதிகளின்படி, KFS ஆவணத்தில் இல்லாத எந்த மறைமுகக் கட்டணமும் வசூலிக்க முடியாது.`;
       }
 
@@ -1251,22 +1351,47 @@
     ];
     if (recoveryKeywords.some(kw => (/^[a-z\s]+$/.test(kw) ? matchKeyword(query, kw) : query.includes(kw)))) {
       const gro = (kfs && kfs.grievance_redressal_officer) || { phone: "+91 1800-419-5521" };
-      let headline = "RBI Recovery Agent Limits (8 AM – 7 PM Only)";
-      let displayText = `Only authorized agents formally disclosed by ${kfs.lender_name} may contact you, strictly between 8:00 AM and 7:00 PM. Intimidation, public shaming, or calling contacts/family is illegal under RBI Fair Practices Code. Report abuse to GRO (${gro.phone}) or RBI Ombudsman (14448).`;
-      let spokenText = `Under RBI rules, recovery calls are strictly allowed only between 8 AM and 7 PM by authorized agents. Harassment or calling contacts is prohibited.`;
+      const isMfi = String(kfs.loan_category || 'microfinance').toLowerCase() === 'microfinance';
+      const windowEn = isMfi ? "9:00 AM and 6:00 PM (Microfinance DOR.MCS.REC.281 §91(2); 8 AM – 7 PM general)" : "8:00 AM and 7:00 PM";
+      const badgeHours = isMfi ? "RBI MFI Recovery (9 AM – 6 PM)" : "RBI Fair Recovery (8 AM – 7 PM)";
+      let headline = isMfi
+        ? "RBI Microfinance Recovery Limits (9 AM – 6 PM Only)"
+        : "RBI Recovery Agent Limits (8 AM – 7 PM Only)";
+      let displayText = `Only authorized agents formally disclosed by ${kfs.lender_name} may contact you, strictly between ${windowEn}. Intimidation, public shaming, or calling contacts/family is illegal under RBI Master Directions (DOR.CRE.REC.266 / DOR.MCS.REC.281). Report abuse to GRO (${gro.phone}) or RBI Ombudsman (14448).`;
+      let spokenText = isMfi
+        ? `Under RBI Microfinance rules, recovery calls are strictly allowed only between 9 AM and 6 PM by authorized agents. Harassment or calling contacts is prohibited.`
+        : `Under RBI rules, recovery calls are strictly allowed only between 8 AM and 7 PM by authorized agents. Harassment or calling contacts is prohibited.`;
 
       if (langCode === "ml") {
-        headline = "റിക്കവറി ഏജന്റ് നിയമങ്ങൾ (രാവിലെ 8 – വൈകിട്ട് 7)";
-        displayText = `അംഗീകൃത റിക്കവറി ഏജന്റുമാർക്ക് രാവിലെ 8 മണി മുതൽ വൈകിട്ട് 7 മണി വരെ മാത്രമേ വിളിക്കാൻ അനുവാദമുള്ളൂ. ഭീഷണിപ്പെടുത്തലോ ബന്ധുക്കളെ വിളിക്കുന്നതോ RBI ചട്ടവിരുദ്ധമാണ്. പരാതികൾക്ക് ${gro.phone} വിളിക്കുക.`;
-        spokenText = "ആർ ബി ഐ നിയമപ്രകാരം റിക്കവറി ഏജന്റുമാർക്ക് രാവിലെ എട്ട് മുതൽ വൈകിട്ട് ഏഴ് മണി വരെ മാത്രമേ ബന്ധപ്പെടാൻ കഴിയൂ. ഭീഷണികൾ അനുവദനീയമല്ല.";
+        headline = isMfi
+          ? "റിക്കവറി ഏജന്റ് നിയമങ്ങൾ (രാവിലെ 9 – വൈകിട്ട് 6 | MFI)"
+          : "റിക്കവറി ഏജന്റ് നിയമങ്ങൾ (രാവിലെ 8 – വൈകിട്ട് 7)";
+        displayText = isMfi
+          ? `മൈക്രോഫിനാൻസ് നിയമപ്രകാരം (DOR.MCS.REC.281 §91(2)) അംഗീകൃത റിക്കവറി ഏജന്റുമാർക്ക് രാവിലെ 9 മണി മുതൽ വൈകിട്ട് 6 മണി വരെ മാത്രമേ വിളിക്കാൻ അനുവാദമുള്ളൂ (പൊതുവായ വായ്പകൾക്ക് 8 AM–7 PM). ഭീഷണിപ്പെടുത്തലോ ബന്ധുക്കളെ വിളിക്കുന്നതോ ചട്ടവിരുദ്ധമാണ്. പരാതികൾക്ക് ${gro.phone} വിളിക്കുക.`
+          : `അംഗീകൃത റിക്കവറി ഏജന്റുമാർക്ക് രാവിലെ 8 മണി മുതൽ വൈകിട്ട് 7 മണി വരെ മാത്രമേ വിളിക്കാൻ അനുവാദമുള്ളൂ. ഭീഷണിപ്പെടുത്തലോ ബന്ധുക്കളെ വിളിക്കുന്നതോ RBI ചട്ടവിരുദ്ധമാണ്. പരാതികൾക്ക് ${gro.phone} വിളിക്കുക.`;
+        spokenText = isMfi
+          ? "ആർ ബി ഐ മൈക്രോഫിനാൻസ് നിയമപ്രകാരം റിക്കവറി ഏജന്റുമാർക്ക് രാവിലെ ഒൻപത് മുതൽ വൈകിട്ട് ആറ് മണി വരെ മാത്രമേ ബന്ധപ്പെടാൻ കഴിയൂ. ഭീഷണികൾ അനുവദനീയമല്ല."
+          : "ആർ ബി ഐ നിയമപ്രകാരം റിക്കവറി ഏജന്റുമാർക്ക് രാവിലെ എട്ട് മുതൽ വൈകിട്ട് ഏഴ് മണി വരെ മാത്രമേ ബന്ധപ്പെടാൻ കഴിയൂ. ഭീഷണികൾ അനുവദനീയമല്ല.";
       } else if (langCode === "hi") {
-        headline = "रिकवरी एजेंट नियम (सुबह 8 से शाम 7 बजे तक)";
-        displayText = `केवल अधिकृत रिकवरी एजेंट ही सुबह 8:00 बजे से शाम 7:00 बजे के बीच संपर्क कर सकते हैं। धमकी, अभद्रता या परिवार/कॉन्टैक्ट्स को कॉल करना आरबीआई नियमों के विरुद्ध है। शिकायत के लिए ${gro.phone} या 14448 पर कॉल करें।`;
-        spokenText = "आरबीआई नियमों के अनुसार रिकवरी एजेंट केवल सुबह आठ से शाम सात बजे के बीच ही कॉल कर सकते हैं और किसी भी तरह की धमकी अवैध है।";
+        headline = isMfi
+          ? "माइक्रोफाइनेंस रिकवरी नियम (सुबह 9 से शाम 6 बजे तक)"
+          : "रिकवरी एजेंट नियम (सुबह 8 से शाम 7 बजे तक)";
+        displayText = isMfi
+          ? `RBI माइक्रोफाइनेंस निर्देश (DOR.MCS.REC.281 §91(2)) के तहत अधिकृत एजेंट केवल सुबह 9:00 बजे से शाम 6:00 बजे के बीच ही कॉल कर सकते हैं (सामान्य ऋण 8 AM–7 PM)। धमकी या परिवार को कॉल करना अवैध है। शिकायत: ${gro.phone} या 14448।`
+          : `केवल अधिकृत रिकवरी एजेंट ही सुबह 8:00 बजे से शाम 7:00 बजे के बीच संपर्क कर सकते हैं। धमकी, अभद्रता या परिवार/कॉन्टैक्ट्स को कॉल करना आरबीआई नियमों के विरुद्ध है। शिकायत के लिए ${gro.phone} या 14448 पर कॉल करें।`;
+        spokenText = isMfi
+          ? "आरबीआई माइक्रोफाइनेंस नियमों के अनुसार रिकवरी एजेंट केवल सुबह नौ से शाम छह बजे के बीच ही कॉल कर सकते हैं और किसी भी तरह की धमकी अवैध है।"
+          : "आरबीआई नियमों के अनुसार रिकवरी एजेंट केवल सुबह आठ से शाम सात बजे के बीच ही कॉल कर सकते हैं और किसी भी तरह की धमकी अवैध है।";
       } else if (langCode === "ta") {
-        headline = "வசூல் முகவர் விதிமுறைகள் (காலை 8 – மாலை 7)";
-        displayText = `அங்கீகரிக்கப்பட்ட வசூல் முகவர்கள் காலை 8:00 மணி முதல் மாலை 7:00 மணி வரை மட்டுமே தொடர்பு கொள்ளலாம். மிரட்டல் அல்லது குடும்பத்தினரை அழைப்பது ஆர்பிஐ விதிமீறலாகும். புகாருக்கு ${gro.phone} அழைக்கவும்.`;
-        spokenText = "ஆர்பிஐ விதிகளின்படி வசூல் முகவர்கள் காலை எட்டு மணி முதல் மாலை ஏழு மணி வரை மட்டுமே அழைக்க முடியும். மிரட்டல் தடைசெய்யப்பட்டுள்ளது.";
+        headline = isMfi
+          ? "நுண்கடன் வசூல் முகவர் விதிகள் (காலை 9 – மாலை 6)"
+          : "வசூல் முகவர் விதிமுறைகள் (காலை 8 – மாலை 7)";
+        displayText = isMfi
+          ? `ஆர்பிஐ நுண்கடன் விதிப்படி (DOR.MCS.REC.281 §91(2)) அங்கீகரிக்கப்பட்ட முகவர்கள் காலை 9:00 மணி முதல் மாலை 6:00 மணி வரை மட்டுமே அழைக்கலாம் (பொது கடன் 8 AM–7 PM). மிரட்டல் சட்டவிரோதமானது. புகாருக்கு ${gro.phone} அழைக்கவும்.`
+          : `அங்கீகரிக்கப்பட்ட வசூல் முகவர்கள் காலை 8:00 மணி முதல் மாலை 7:00 மணி வரை மட்டுமே தொடர்பு கொள்ளலாம். மிரட்டல் அல்லது குடும்பத்தினரை அழைப்பது ஆர்பிஐ விதிமீறலாகும். புகாருக்கு ${gro.phone} அழைக்கவும்.`;
+        spokenText = isMfi
+          ? "ஆர்பிஐ நுண்கடன் விதிகளின்படி வசூல் முகவர்கள் காலை ஒன்பது மணி முதல் மாலை ஆறு மணி வரை மட்டுமே அழைக்க முடியும். மிரட்டல் தடைசெய்யப்பட்டுள்ளது."
+          : "ஆர்பிஐ விதிகளின்படி வசூல் முகவர்கள் காலை எட்டு மணி முதல் மாலை ஏழு மணி வரை மட்டுமே அழைக்க முடியும். மிரட்டல் தடைசெய்யப்பட்டுள்ளது.";
       }
 
       return {
@@ -1277,7 +1402,7 @@
         headline: headline,
         display_text: displayText,
         spoken_text: spokenText,
-        badge: "RBI Fair Recovery (8 AM – 7 PM)",
+        badge: badgeHours,
         icon: "fa-gavel"
       };
     }

@@ -44,6 +44,8 @@
     audioPlaying: false,
     liveCaptionText: '',
     agentMode: 'deterministic_only',
+    backendAvailable: !(typeof window !== 'undefined' && window.location && (window.location.protocol === 'file:' || String(window.location.hostname || '').endsWith('github.io'))),
+    healthChecked: false,
     lastAuditSaveStatus: null,
     customKfsError: null,
     coercionReported: false,
@@ -52,6 +54,14 @@
     summaryTeachBackAttempts: 0,
     kfsScanStatus: null
   };
+
+  function isStaticHostingMode() {
+    if (typeof window === 'undefined' || !window.location) return false;
+    const proto = window.location.protocol || '';
+    const host = String(window.location.hostname || '').toLowerCase();
+    if (proto === 'file:' || host.endsWith('github.io')) return true;
+    return state.healthChecked && !state.backendAvailable;
+  }
 
   function createFreshScenarioState() {
     return {
@@ -82,8 +92,8 @@
 
   async function uploadKfsDocument(file) {
     if (!file) return;
-    if (typeof fetch !== 'function' || (typeof window !== 'undefined' && window.location && window.location.protocol === 'file:')) {
-      state.kfsScanStatus = 'KFS document upload requires the Express server.';
+    if (typeof fetch !== 'function' || isStaticHostingMode()) {
+      state.kfsScanStatus = 'KFS document scanning requires the live Express backend (https://kfs-vaani-production.up.railway.app).';
       renderScreen(state.currentScreen);
       return;
     }
@@ -142,20 +152,32 @@
 
   // Probe optional /api/health to detect Hybrid AI vs Zero-Key Deterministic mode
   async function probeBackendHealth() {
-    if (typeof fetch !== 'function' || (typeof window !== 'undefined' && window.location.protocol === 'file:')) {
+    if (typeof fetch !== 'function' || (typeof window !== 'undefined' && window.location && (window.location.protocol === 'file:' || String(window.location.hostname || '').endsWith('github.io')))) {
       state.agentMode = 'deterministic_only';
+      state.backendAvailable = false;
+      state.healthChecked = true;
+      renderScreen(state.currentScreen);
       return;
     }
     try {
       const res = await fetch('/api/health', { method: 'GET' });
+      state.healthChecked = true;
       if (res.ok) {
         const data = await res.json();
+        state.backendAvailable = true;
         state.agentMode = data.mode || 'deterministic_only';
         logInspectorEvent('BACKEND_HEALTH', 'ExpressServer', { mode: state.agentMode });
         updateAgentModePill();
+      } else {
+        state.backendAvailable = false;
+        state.agentMode = 'deterministic_only';
+        renderScreen(state.currentScreen);
       }
     } catch (_) {
+      state.healthChecked = true;
+      state.backendAvailable = false;
       state.agentMode = 'deterministic_only';
+      renderScreen(state.currentScreen);
     }
   }
 
@@ -387,6 +409,12 @@
         </div>
 
         ${renderSecureContextBanner()}
+        ${isStaticHostingMode() ? `
+          <div class="static-demo-banner" id="static-hosting-banner">
+            <div><i class="fa-solid fa-cloud-arrow-up"></i> <strong>Static Browser Mode:</strong> Running deterministic offline voice/text verification.</div>
+            <div>For server TTS (Malayalam/Tamil), KFS Paper Scan, &amp; QR Receipts, open the live server: <a href="https://kfs-vaani-production.up.railway.app" target="_blank" rel="noopener">kfs-vaani-production.up.railway.app</a></div>
+          </div>
+        ` : ''}
 
         <h1 class="screen-title">${cur.s1_title}</h1>
         <p class="screen-subtitle">${cur.s1_subtitle}</p>
@@ -453,6 +481,10 @@
             </div>
           </div>
           <p class="consent-text">${cur.s1_consent_text}</p>
+          <button type="button" id="s1-listen-consent-btn" class="btn btn-outline btn-xs" style="margin-bottom:8px;">
+            <i class="fa-solid fa-volume-high"></i>
+            <span>${cur.s1_consent_listen_btn || 'Listen to Consent'}</span>
+          </button>
           <label class="toggle-control">
             <input type="checkbox" id="consent-checkbox" ${state.consentGiven ? 'checked' : ''}>
             <span class="toggle-slider"></span>
@@ -483,6 +515,15 @@
         renderScreen1(container);
       });
     });
+
+    const s1ListenConsentBtn = container.querySelector('#s1-listen-consent-btn');
+    if (s1ListenConsentBtn) {
+      s1ListenConsentBtn.addEventListener('click', () => {
+        if (typeof AudioEngine.unlock === 'function') AudioEngine.unlock();
+        logInspectorEvent('CONSENT_READOUT_TTS', 'AudioEngine', { lang: cur.lang_code });
+        AudioEngine.speak(cur.s1_consent_text, cur.lang_code);
+      });
+    }
 
     const consentCheck = container.querySelector('#consent-checkbox');
     const startBtn = container.querySelector('#start-btn');
@@ -680,7 +721,21 @@
                 <span><strong>APR Mismatch Warning:</strong> ${escapeHtml(summary.apr_mismatch_message)}</span>
               </div>
             ` : ''}
+            ${summary.broken_period_interest ? `
+              <div class="text-xs text-muted" style="margin-top:6px; line-height:1.4;">
+                <strong>Interest Type:</strong> ${escapeHtml(String(kfs.interest_type || 'fixed').toUpperCase())} (${escapeHtml(String(kfs.repayment_frequency || 'monthly'))})
+                · <strong>First Cycle / BPI:</strong> ${summary.broken_period_interest.first_cycle_days}d gap (${summary.broken_period_interest.broken_period_days} BPI days, ~${fmtRupees(summary.broken_period_interest.broken_period_interest)})
+              </div>
+            ` : ''}
           </div>
+          ${kfs.grievance_redressal_officer ? `
+            <div class="info-banner" style="background:#f8fafc; border-color:#cbd5e1; color:#1e293b; font-size:12px;">
+              <i class="fa-solid fa-headset text-primary"></i>
+              <div>
+                <strong>GRO &amp; 30-Day RB-IOS Escalation:</strong> ${escapeHtml(kfs.grievance_redressal_officer.name)} (${escapeHtml(kfs.grievance_redressal_officer.phone)}). Unresolved after 30 days? Escalate to <strong>RBI Integrated Ombudsman (14448 / CMS)</strong>.
+              </div>
+            </div>
+          ` : ''}
           ${summary.foir ? `
             <div id="foir-strip" class="foir-burden-strip ${summary.foir.exceeds_50_percent ? 'alert' : ''}">
               <div class="foir-top-row">
@@ -1122,8 +1177,7 @@
     if (
       result.handler === 'OUT_OF_SCOPE_ESCALATION' &&
       typeof fetch === 'function' &&
-      typeof window !== 'undefined' &&
-      window.location.protocol !== 'file:'
+      !isStaticHostingMode()
     ) {
       renderQaThread(trimmed);
       try {
@@ -1195,10 +1249,25 @@
   // ==========================================
   // SCREEN 4: Non-Blocking 2-Question Scenario Check + Voice Teach-Back
   // ==========================================
+  function fillScenarioTemplate(tpl, vars) {
+    let out = String(tpl || '');
+    for (const [k, v] of Object.entries(vars)) {
+      out = out.split(`{${k}}`).join(String(v));
+    }
+    return out;
+  }
+
   function getDynamicScenarioData(cur, kfs, qNum) {
     const isDefaultLoan = kfs.loan_id === 'KFS-2026-9921' && kfs.loan_amount === 50000;
     const expectedNet = kfs.net_disbursed;
     const expectedLate3 = kfs.late_fee_per_day * 3;
+    const vars = {
+      loan: fmtRupees(kfs.loan_amount),
+      fee: fmtRupees(kfs.processing_fee),
+      net: fmtRupees(expectedNet),
+      late: fmtRupees(kfs.late_fee_per_day),
+      late3: fmtRupees(expectedLate3)
+    };
 
     if (qNum === 1) {
       if (isDefaultLoan) {
@@ -1218,18 +1287,30 @@
           qNum: 1
         };
       }
+      const q1Title = fillScenarioTemplate(
+        cur.s4_dyn_q1_text || 'Question 1: How much actual cash will reach your bank account today? (Loan {loan}, Fee {fee})',
+        vars
+      );
+      const q1Spoken = fillScenarioTemplate(
+        cur.s4_dyn_q1_spoken || 'Question one: How much actual cash will reach your bank account today?',
+        vars
+      );
+      const q1Explain = fillScenarioTemplate(
+        cur.s4_dyn_q1_explain || 'Correct! Net cash is {net} because {fee} processing fee is deducted from {loan} upfront.',
+        vars
+      );
       return {
-        title: `Question 1: How much actual cash will reach your bank account today?`,
-        spokenTitle: `Question one: How much actual cash will reach your bank account today?`,
+        title: q1Title,
+        spokenTitle: q1Spoken,
         expectedAmount: expectedNet,
         correctOptId: 'opt_b',
         options: [
-          { id: 'opt_a', label: `${fmtRupees(kfs.loan_amount)} (Sanctioned loan)`, isCorrect: false },
-          { id: 'opt_b', label: `${fmtRupees(expectedNet)} (Net after ${fmtRupees(kfs.processing_fee)} fee)`, isCorrect: true },
+          { id: 'opt_a', label: `${fmtRupees(kfs.loan_amount)}`, isCorrect: false },
+          { id: 'opt_b', label: `${fmtRupees(expectedNet)} (${fmtRupees(kfs.loan_amount)} - ${fmtRupees(kfs.processing_fee)})`, isCorrect: true },
           { id: 'opt_c', label: `${fmtRupees(Math.max(1000, expectedNet - 3000))}`, isCorrect: false }
         ],
-        explanation: `Correct! Net cash is ${fmtRupees(expectedNet)} because ${fmtRupees(kfs.processing_fee)} processing fee is deducted from ${fmtRupees(kfs.loan_amount)} upfront.`,
-        spokenExplanation: `Correct! Net cash is ${expectedNet} rupees after deducting ${kfs.processing_fee} rupees processing fee.`,
+        explanation: q1Explain,
+        spokenExplanation: q1Explain,
         stateRef: state.scenarioState.q1,
         qNum: 1
       };
@@ -1253,18 +1334,30 @@
       };
     }
 
+    const q2Title = fillScenarioTemplate(
+      cur.s4_dyn_q2_text || 'Question 2: If your monthly EMI is 3 days late, how much extra fee applies? ({late}/day)',
+      vars
+    );
+    const q2Spoken = fillScenarioTemplate(
+      cur.s4_dyn_q2_spoken || 'Question two: If your monthly EMI is three days late, how much extra fee applies?',
+      vars
+    );
+    const q2Explain = fillScenarioTemplate(
+      cur.s4_dyn_q2_explain || 'Correct! The late fee is {late} per day, so 3 days equals {late3}.',
+      vars
+    );
     return {
-      title: `Question 2: If your monthly EMI is 3 days late, how much extra fee applies?`,
-      spokenTitle: `Question two: If your monthly EMI is three days late, how much extra fee applies?`,
+      title: q2Title,
+      spokenTitle: q2Spoken,
       expectedAmount: expectedLate3,
       correctOptId: 'opt_c',
       options: [
         { id: 'opt_a', label: `${fmtRupees(kfs.late_fee_per_day)}`, isCorrect: false },
         { id: 'opt_b', label: `${fmtRupees(kfs.late_fee_per_day * 2)}`, isCorrect: false },
-        { id: 'opt_c', label: `${fmtRupees(expectedLate3)} (3 days × ${fmtRupees(kfs.late_fee_per_day)}/day)`, isCorrect: true }
+        { id: 'opt_c', label: `${fmtRupees(expectedLate3)} (3 × ${fmtRupees(kfs.late_fee_per_day)})`, isCorrect: true }
       ],
-      explanation: `Correct! The late fee is ${fmtRupees(kfs.late_fee_per_day)} per day, so 3 days equals ${fmtRupees(expectedLate3)}.`,
-      spokenExplanation: `Correct! The late fee is ${kfs.late_fee_per_day} rupees per day, so three days equals ${expectedLate3} rupees.`,
+      explanation: q2Explain,
+      spokenExplanation: q2Explain,
       stateRef: state.scenarioState.q2,
       qNum: 2
     };
@@ -1308,7 +1401,7 @@
                 id="s4-teachback-input"
                 class="qa-text-input"
                 style="min-height: 44px;"
-                placeholder="Or type answer (e.g. ${activeData.expectedAmount})..."
+                placeholder="Or type amount in ₹..."
                 aria-label="Spoken or typed scenario answer"
               />
               <button type="button" id="s4-teachback-send" class="btn btn-outline btn-sm" style="min-height: 44px;">
@@ -1363,10 +1456,10 @@
             <div style="font-weight:800;"><i class="fa-solid fa-shield-halved"></i> Anti-Coercion &amp; Fair-Lending Check</div>
             <div>Did anyone ask for extra money, commission, or pressure you to sign?</div>
             <div class="coercion-btn-row">
-              <button type="button" id="s4-coercion-no-btn" class="btn btn-outline coercion-choice-btn">
+              <button type="button" id="s4-coercion-no-btn" class="btn btn-outline coercion-choice-btn ${!state.coercionReported && state.coercionConfirmed ? 'selected' : ''}">
                 <i class="fa-solid fa-circle-check"></i> No, I understand &amp; consent freely
               </button>
-              <button type="button" id="s4-coercion-yes-btn" class="btn btn-warning coercion-choice-btn">
+              <button type="button" id="s4-coercion-yes-btn" class="btn btn-warning coercion-choice-btn ${state.coercionReported ? 'selected' : ''}">
                 <i class="fa-solid fa-triangle-exclamation"></i> Yes — Extra fee / pressure (Alert GRO)
               </button>
             </div>
@@ -1498,7 +1591,7 @@
     function handleSpokenTeachBack(transcript) {
       const clean = (transcript || '').trim();
       if (!clean) return;
-      const parsed = QAEngine.parseSpokenAmount(clean);
+      const parsed = QAEngine.parseSpokenAmount(clean, activeData.expectedAmount);
       const isCorrect = parsed !== null && parsed === activeData.expectedAmount;
 
       if (s4TranscriptEl) {
@@ -1675,6 +1768,8 @@
         state.coercionReported = false;
         state.coercionConfirmed = true;
         s4CoercionBox.classList.remove('flagged');
+        s4CoercionNo.classList.add('selected');
+        s4CoercionYes.classList.remove('selected');
         AudioEngine.playTone('success');
         logInspectorEvent('ANTI_COERCION_CHECK', 'BorrowerAttestation', { coercionReported: false });
       });
@@ -1686,6 +1781,8 @@
           state.escalationReasons.push('COERCION_OR_BRIBE_REPORTED');
         }
         s4CoercionBox.classList.add('flagged');
+        s4CoercionYes.classList.add('selected');
+        s4CoercionNo.classList.remove('selected');
         if (continueBtn) continueBtn.disabled = false;
         AudioEngine.playTone('alert');
         logInspectorEvent('ANTI_COERCION_GRO_ALERT', 'BorrowerAttestation', {
@@ -1738,7 +1835,7 @@
   // SCREEN 5: Acknowledgement Record + Consent Gate + SHA-256
   // ==========================================
   async function persistAuditRecord(finalRecord) {
-    if (typeof fetch !== 'function' || (typeof window !== 'undefined' && window.location.protocol === 'file:')) {
+    if (typeof fetch !== 'function' || isStaticHostingMode()) {
       state.lastAuditSaveStatus = 'browser_only_demo';
       return;
     }
@@ -1782,6 +1879,12 @@
 
         <h1 class="screen-title">${cur.s5_title}</h1>
         <p class="screen-subtitle">${cur.s5_subtitle}</p>
+        <div style="margin-bottom: 10px;">
+          <button type="button" id="s5-listen-status-btn" class="btn btn-outline btn-xs">
+            <i class="fa-solid fa-volume-high"></i>
+            <span>${cur.s5_listen_status_btn || 'Listen to Final Status'}</span>
+          </button>
+        </div>
 
         ${isHeld ? `
           <div class="hold-handoff-banner" id="human-handoff-notice">
@@ -1882,7 +1985,7 @@
         </div>
 
         <!-- QR Code Take-Home Receipt -->
-        ${(typeof window !== 'undefined' && window.location && window.location.protocol !== 'file:') ? `
+        ${!isStaticHostingMode() ? `
           <div class="qr-receipt-card" id="qr-receipt-card">
             <img
               id="s5-qr-img"
@@ -1905,7 +2008,12 @@
               </a>
             </div>
           </div>
-        ` : ''}
+        ` : `
+          <div class="static-demo-banner" id="static-receipt-fallback">
+            <div><strong>QR Receipt &amp; Server Audit Disabled in Static Mode:</strong> Persistent server receipts require the Express backend.</div>
+            <div><a href="https://kfs-vaani-production.up.railway.app" target="_blank" rel="noopener">Open live server at kfs-vaani-production.up.railway.app</a> or copy your verified Audit JSON below.</div>
+          </div>
+        `}
 
         <!-- JSON Output Viewer with Copy & SHA-256 Integrity Verification -->
         <div class="json-viewer-section">
@@ -1929,10 +2037,10 @@
           <div style="font-weight:800;"><i class="fa-solid fa-shield-halved"></i> Pre-Disbursal Anti-Coercion Confirmation</div>
           <div>Did anyone ask for extra money, commission, or pressure you to sign?</div>
           <div class="coercion-btn-row">
-            <button type="button" id="s5-coercion-no-btn" class="btn btn-outline coercion-choice-btn">
+            <button type="button" id="s5-coercion-no-btn" class="btn btn-outline coercion-choice-btn ${!state.coercionReported && state.coercionConfirmed ? 'selected' : ''}">
               <i class="fa-solid fa-check"></i> No — Free Consent
             </button>
-            <button type="button" id="s5-coercion-yes-btn" class="btn btn-warning coercion-choice-btn">
+            <button type="button" id="s5-coercion-yes-btn" class="btn btn-warning coercion-choice-btn ${state.coercionReported ? 'selected' : ''}">
               <i class="fa-solid fa-triangle-exclamation"></i> Yes — Flag GRO &amp; Hold
             </button>
           </div>
@@ -2024,12 +2132,42 @@
       });
     }
 
+    const s5ListenStatusBtn = container.querySelector('#s5-listen-status-btn');
+    if (s5ListenStatusBtn) {
+      s5ListenStatusBtn.addEventListener('click', () => {
+        if (typeof AudioEngine.unlock === 'function') AudioEngine.unlock();
+        const tCov = finalRecord.terms_covered;
+        let msg = isHeld
+          ? `Your acknowledgement record is saved, and your application is currently held for a human loan officer review. Loan ${tCov.loan_amount} rupees, net cash ${tCov.net_disbursed} rupees.`
+          : `Verification complete and ready for e-Sign. Loan amount ${tCov.loan_amount} rupees, net cash reaching your bank ${tCov.net_disbursed} rupees, monthly EMI ${tCov.monthly_emi} rupees.`;
+        if (state.selectedLang === 'ml') {
+          msg = isHeld
+            ? `നിങ്ങളുടെ സ്ഥിരീകരണ രേഖ തയ്യാറാണ്. ഹ്യൂമൻ ലോൺ ഓഫീസർ പരിശോധിച്ച ശേഷമേ ഇ-സൈൻ തുടരുകയുള്ളൂ.`
+            : `സ്ഥിരീകരണം പൂർത്തിയായി, ഇ-സൈനിനായി തയ്യാറാണ്. വായ്പ ${tCov.loan_amount} രൂപ, ബാങ്കിൽ എത്തുന്നത് ${tCov.net_disbursed} രൂപ, പ്രതിമാസ തവണ ${tCov.monthly_emi} രൂപ.`;
+        } else if (state.selectedLang === 'hi') {
+          msg = isHeld
+            ? `आपका पावती रिकॉर्ड तैयार है। ऋण अधिकारी की समीक्षा के बाद ही ई-साइन आगे बढ़ेगा।`
+            : `सत्यापन पूर्ण हुआ और ई-साइन के लिए तैयार है। लोन राशि ${tCov.loan_amount} रुपये, बैंक में ${tCov.net_disbursed} रुपये और मासिक किस्त ${tCov.monthly_emi} रुपये।`;
+        } else if (state.selectedLang === 'ta') {
+          msg = isHeld
+            ? `உங்கள் ஒப்புதல் ஆவணம் தயாராக உள்ளது. கடன் அதிகாரி சரிபார்த்த பின் இ-சைன் தொடரும்.`
+            : `உறுதிப்படுத்தல் முடிந்தது, இ-சைன் செய்ய தயார். கடன் ${tCov.loan_amount} ரூபாய், வங்கி வரவு ${tCov.net_disbursed} ரூபாய், மாதத் தவணை ${tCov.monthly_emi} ரூபாய்.`;
+        }
+        logInspectorEvent('FINAL_STATUS_READOUT_TTS', 'AudioEngine', { status: finalRecord.disbursal_status });
+        AudioEngine.speak(msg, cur.lang_code);
+      });
+    }
+
     const s5CoercionNo = container.querySelector('#s5-coercion-no-btn');
     const s5CoercionYes = container.querySelector('#s5-coercion-yes-btn');
     if (s5CoercionNo) {
       s5CoercionNo.addEventListener('click', () => {
         state.coercionConfirmed = true;
         state.coercionReported = false;
+        s5CoercionNo.classList.add('selected');
+        if (s5CoercionYes) s5CoercionYes.classList.remove('selected');
+        const box = container.querySelector('#s5-coercion-box');
+        if (box) box.classList.remove('flagged');
         AudioEngine.playTone('success');
         logInspectorEvent('ANTI_COERCION_CHECK', 'Screen5Confirmation', { coercionReported: false });
       });
@@ -2039,6 +2177,8 @@
         state.coercionReported = true;
         state.coercionConfirmed = true;
         state.humanAgentNeeded = true;
+        s5CoercionYes.classList.add('selected');
+        if (s5CoercionNo) s5CoercionNo.classList.remove('selected');
         if (!state.escalationReasons.includes('COERCION_OR_BRIBE_REPORTED')) {
           state.escalationReasons.push('COERCION_OR_BRIBE_REPORTED');
         }
@@ -2079,17 +2219,25 @@
   function buildFinalRecord(customState, customKfs) {
     const st = customState || state;
     const kfs = customKfs || activeKfs();
-    const cur = (customState ? null : t()) || { lang_name: 'English', lang_code: 'en-IN' };
+    const LANG_META = {
+      ml: { lang_name: 'മലയാളം', lang_code: 'ml-IN' },
+      hi: { lang_name: 'हिन्दी', lang_code: 'hi-IN' },
+      ta: { lang_name: 'தமிழ்', lang_code: 'ta-IN' },
+      en: { lang_name: 'English', lang_code: 'en-IN' }
+    };
+    const cur = (customState ? LANG_META[st.selectedLang] : t()) || LANG_META[st.selectedLang] || LANG_META.en;
     const disbursalStatus = computeDisbursalStatus(st.humanAgentNeeded, st.scenarioState, st);
     const summary = typeof kfsLib.calculateLoanSummary === 'function' ? kfsLib.calculateLoanSummary(kfs) : null;
     const firewall = typeof kfsLib.evaluateRbiComplianceFirewall === 'function'
       ? kfsLib.evaluateRbiComplianceFirewall(kfs)
       : null;
     const baselines = kfs.regulatory_baselines || kfsLib.RBI_REGULATORY_BASELINES || [
-      'RBI KFS Circular Apr 15, 2024',
-      'RBI Digital Lending Directions 2025',
-      'RBI Penal Charges Fair Lending Practice',
-      'RBI Nov 2026 Pseudo-Consent Guidance'
+      'RBI KFS Circular Apr 15, 2024 (RBI/2024-25/18)',
+      'RBI Digital Lending Master Directions Nov 28, 2025 (DOR.CRE.REC.266)',
+      'RBI Microfinance Master Directions Nov 28, 2025 (DOR.MCS.REC.281)',
+      'RBI Penal Charges Fair Lending Practice (RBI/2023-24/53)',
+      'RBI Dark Patterns & Mis-selling Amendment Jun 15, 2026 (DOR.MCS.REC.102)',
+      'RBI RAAI Guidance Dec 10, 2026 (RBI/2026-27/327)'
     ];
     const gro = kfs.grievance_redressal_officer || {
       name: 'Meera Menon',
@@ -2108,7 +2256,7 @@
     const baseRecord = {
       session_id: st.sessionId,
       timestamp: new Date().toISOString(),
-      borrower_id: 'BRW-88421',
+      borrower_id: kfs.borrower_id || kfs.loan_id || 'BRW-9921',
       borrower_name: kfs.borrower_name,
       loan_id: kfs.loan_id,
       unique_proposal_id: kfs.unique_proposal_id || 'PROP-BVMC-2026-9921',
@@ -2165,7 +2313,7 @@
       human_agent_needed: Boolean(st.humanAgentNeeded || st.coercionReported || disbursalStatus === 'HOLD_FOR_HUMAN_AGENT'),
       escalation_reasons: st.escalationReasons || [],
       consent_timestamp: st.consentTimestamp,
-      storage_disclaimer: 'Simulated lender-side storage (demo). No personal data kept by KFS Vaani.',
+      storage_disclaimer: 'Demo audit records are stored locally on the demo server (data/audit-records.json) with PII masked by default; optional Sarvam AI / Gemini voice & AI services process speech when configured.',
       disbursal_status: disbursalStatus,
       integrity_checksum: ''
     };
@@ -2253,6 +2401,16 @@
                   <span><strong>APR Mismatch Warning:</strong> ${escapeHtml(summary.apr_mismatch_message)}</span>
                 </div>
               ` : ''}
+              ${summary.amortisation_summary ? `
+                <details id="inspector-annex-c-details">
+                  <summary style="cursor:pointer; font-size:11px; color:#34d399; font-weight:700;">Annex C Amortisation Summary (${summary.amortisation_summary.total_installments} Installments · ${escapeHtml(summary.amortisation_summary.interest_type)})</summary>
+                  <div class="text-xs" style="margin-top:6px; color:#cbd5e1; line-height:1.5;" id="inspector-annex-c-body">
+                    ${summary.amortisation_summary.first_installment ? `<div><strong>#1:</strong> Prin ${fmtRupees(summary.amortisation_summary.first_installment.principal_component)} · Int ${fmtRupees(summary.amortisation_summary.first_installment.interest_component)} · Bal ${fmtRupees(summary.amortisation_summary.first_installment.closing_principal)}</div>` : ''}
+                    ${summary.amortisation_summary.midpoint_installment ? `<div><strong>#${summary.amortisation_summary.midpoint_installment.installment}:</strong> Prin ${fmtRupees(summary.amortisation_summary.midpoint_installment.principal_component)} · Int ${fmtRupees(summary.amortisation_summary.midpoint_installment.interest_component)} · Bal ${fmtRupees(summary.amortisation_summary.midpoint_installment.closing_principal)}</div>` : ''}
+                    ${summary.amortisation_summary.final_installment ? `<div><strong>#${summary.amortisation_summary.final_installment.installment}:</strong> Prin ${fmtRupees(summary.amortisation_summary.final_installment.principal_component)} · Int ${fmtRupees(summary.amortisation_summary.final_installment.interest_component)} · Bal ${fmtRupees(summary.amortisation_summary.final_installment.closing_principal)}</div>` : ''}
+                  </div>
+                </details>
+              ` : ''}
             ` : ''}
 
             <details>
@@ -2302,10 +2460,12 @@
         <div class="inspector-pane" id="inspector-firewall-pane">
           <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:6px;">
             <div class="inspector-pane-title" style="margin-bottom:0;"><i class="fa-solid fa-shield-halved"></i> 12-Point RBI Compliance Firewall</div>
-            <button type="button" id="inspector-upload-kfs-btn" class="btn btn-outline btn-xs">
-              <i class="fa-solid fa-camera"></i> Upload / Scan KFS Paper
-            </button>
-            <input type="file" id="inspector-kfs-file-input" accept=".jpg,.jpeg,.png,.pdf,image/jpeg,image/png,application/pdf" hidden>
+            ${!isStaticHostingMode() ? `
+              <button type="button" id="inspector-upload-kfs-btn" class="btn btn-outline btn-xs">
+                <i class="fa-solid fa-camera"></i> Upload / Scan KFS Paper
+              </button>
+              <input type="file" id="inspector-kfs-file-input" accept=".jpg,.jpeg,.png,.pdf,image/jpeg,image/png,application/pdf" hidden>
+            ` : `<a class="btn btn-outline btn-xs" href="https://kfs-vaani-production.up.railway.app" target="_blank" rel="noopener">Scan Paper on Live Server</a>`}
           </div>
           ${state.kfsScanStatus ? `<div class="text-xs" style="color:#93c5fd; margin-bottom:6px;">${escapeHtml(state.kfsScanStatus)}</div>` : ''}
           ${firewall ? `
@@ -2443,7 +2603,7 @@
             </div>
           </div>
           <div class="text-xs text-muted">
-            <strong>Phase 2 Expansion:</strong> RBI-Compliant Voice Collections (8 AM–7 PM only) on identical voice infra. Cloud target: India (<code>ap-south-1</code>) + CERT-In VAPT + CIMS DLA readiness.
+            <strong>Phase 2 Expansion:</strong> RBI-Compliant Voice Collections (MFI 9 AM–6 PM DOR.MCS.REC.281 §91(2) / General 8 AM–7 PM) on identical voice infra. Cloud target: India (<code>ap-south-1</code>) + CERT-In VAPT + CIMS DLA readiness.
           </div>
         </div>
       `;

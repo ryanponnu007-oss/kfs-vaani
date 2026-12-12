@@ -22,6 +22,15 @@ async function assertNoHorizontalOverflow(page, label) {
 
 async function runViewportE2E(browser, baseUrl, viewport) {
   const context = await browser.newContext({ viewport: { width: viewport.width, height: viewport.height } });
+  // Fulfill external font/CDN requests immediately so headless Chromium never stalls on external CDNs
+  await context.route(/^https:\/\/(fonts\.googleapis\.com|fonts\.gstatic\.com|cdnjs\.cloudflare\.com)\//, route =>
+    route.fulfill({ status: 200, contentType: 'text/css', body: '' })
+  );
+  await context.route(url => url.href === `${baseUrl}/` || url.href === baseUrl, async route => {
+    const response = await route.fetch();
+    const html = (await response.text()).replace(/\s+integrity="[^"]*"/g, '');
+    await route.fulfill({ response, body: html });
+  });
   const page = await context.newPage();
 
   const consoleErrors = [];
@@ -54,6 +63,7 @@ async function runViewportE2E(browser, baseUrl, viewport) {
 
     await page.click('[data-lang="en"]');
     assert.match(await page.textContent('#header-screen-badge'), /Screen 1\/5/);
+    assert.ok(await page.locator('#s1-listen-consent-btn').isVisible());
 
     // Toggle silent demo mode in Inspector so headless browser audio fetches/autoplay never interfere
     await page.click('#toggle-inspector-btn');
@@ -122,6 +132,10 @@ async function runViewportE2E(browser, baseUrl, viewport) {
     await page.waitForSelector('#s4-teachback-input');
     await assertNoHorizontalOverflow(page, `${viewport.name}-S4`);
 
+    // Screen 4 placeholder must NOT leak expected answer 47000
+    const q1Placeholder = await page.getAttribute('#s4-teachback-input', 'placeholder');
+    assert.doesNotMatch(q1Placeholder || '', /47000|47,000/);
+
     await page.fill('#s4-teachback-input', '47000');
     await page.click('#s4-teachback-send');
     await page.waitForSelector('#scenario-feedback-box .feedback-success');
@@ -129,6 +143,8 @@ async function runViewportE2E(browser, baseUrl, viewport) {
     await page.click('#s4-continue-btn');
 
     await page.waitForFunction(() => (document.querySelector('#screen-container')?.textContent || '').includes('Question 2'));
+    await page.click('#s4-coercion-no-btn');
+    assert.equal(await page.evaluate(() => document.getElementById('s4-coercion-no-btn')?.classList.contains('selected')), true);
     await page.fill('#s4-teachback-input', '450');
     await page.click('#s4-teachback-send');
     await page.waitForSelector('#scenario-feedback-box .feedback-success');
@@ -139,6 +155,7 @@ async function runViewportE2E(browser, baseUrl, viewport) {
     // -----------------------------------------------------------------------
     await page.waitForSelector('#final-record-json-code');
     await assertNoHorizontalOverflow(page, `${viewport.name}-S5-Pass`);
+    assert.ok(await page.locator('#s5-listen-status-btn').isVisible());
 
     const s5Text = await page.textContent('#screen-container');
     assert.match(s5Text, /PROCEED_TO_ESIGN/);

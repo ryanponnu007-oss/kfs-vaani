@@ -302,55 +302,98 @@ test('RBI Compliance: IRR APR (~30.78%), mismatch warning, metadata, baselines, 
   assert.ok(kfsData.LENDER_KFS_DATA.grievance_redressal_officer.name);
   assert.ok(kfsData.LENDER_KFS_DATA.grievance_redressal_officer.phone);
   assert.equal(kfsData.LENDER_KFS_DATA.direct_bank_disbursal_verified, true);
+  assert.notEqual(
+    kfsData.LENDER_KFS_DATA.data_integrity_hash,
+    'sha256-e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
+  );
   assert.deepEqual(kfsData.RBI_REGULATORY_BASELINES, [
-    'RBI KFS Circular Apr 15, 2024',
-    'RBI Digital Lending Directions 2025',
-    'RBI Penal Charges Fair Lending Practice',
-    'RBI Nov 2026 Pseudo-Consent Guidance'
+    'RBI KFS Circular Apr 15, 2024 (RBI/2024-25/18)',
+    'RBI Digital Lending Master Directions Nov 28, 2025 (DOR.CRE.REC.266)',
+    'RBI Microfinance Master Directions Nov 28, 2025 (DOR.MCS.REC.281)',
+    'RBI Penal Charges Fair Lending Practice (RBI/2023-24/53)',
+    'RBI Dark Patterns & Mis-selling Amendment Jun 15, 2026 (DOR.MCS.REC.102)',
+    'RBI RAAI Guidance Dec 10, 2026 (RBI/2026-27/327)'
   ]);
 
   // Exact IRR Effective APR solver: 47000 / 4600 / 12 => ~30.78%
   const effApr = kfsData.calculateEffectiveAPR(47000, 4600, 12);
   assert.ok(Math.abs(effApr - 30.78) < 0.05, `Expected ~30.78%, got ${effApr}`);
+  assert.ok(kfsData.calculateEffectiveAPR(24000, 550, 52, 'weekly') > 25);
+  assert.ok(kfsData.calculateEffectiveAPR(24000, 1100, 26, 'fortnightly') > 25);
 
   // Mismatch warning flagged on Radhika Nair (18.5% printed vs 30.78% true IRR)
   const radhikaSummary = kfsData.calculateLoanSummary(kfsData.LENDER_KFS_DATA);
   assert.equal(radhikaSummary.effective_apr_percent, 30.78);
   assert.equal(radhikaSummary.apr_mismatch_warning, true);
   assert.match(radhikaSummary.apr_mismatch_message, /APR Mismatch Warning/i);
+  assert.equal(radhikaSummary.broken_period_interest.first_cycle_days, 46);
+  assert.equal(radhikaSummary.broken_period_interest.broken_period_days, 16);
+  assert.equal(radhikaSummary.amortisation_summary.total_installments, 12);
+  assert.equal(radhikaSummary.amortisation_summary.final_installment.closing_principal, 0);
+
+  // Suresh Kumar printed APR matches true IRR (26.62% p.a.)
+  const sureshSummary = kfsData.calculateLoanSummary(kfsData.SAMPLE_KFS_PROFILES[1]);
+  assert.equal(sureshSummary.effective_apr_percent, 26.62);
+  assert.equal(sureshSummary.apr_mismatch_warning, false);
 
   // Compliant KFS profile (Lakshmi Devi prints 23.93% matching IRR 23.93%) does NOT flag mismatch
   const lakshmiSummary = kfsData.calculateLoanSummary(kfsData.SAMPLE_KFS_PROFILES[2]);
   assert.equal(lakshmiSummary.effective_apr_percent, 23.93);
   assert.equal(lakshmiSummary.apr_mismatch_warning, false);
 
-  // Audit Record includes regulatory baselines and RBI metadata
+  // Audit Record derives borrower_id from KFS and includes regulatory baselines + RBI metadata
   const rec = appModule.buildFinalRecord({
     sessionId: 'KFS-VNI-RBI-CHECK',
     consentTimestamp: '2026-12-10T14:00:00.000Z',
     qaInteractions: [],
     scenarioState: { q1: { passed: true, attempts: 1 }, q2: { passed: true, attempts: 1 } },
     humanAgentNeeded: false
-  }, kfsData.LENDER_KFS_DATA);
+  }, kfsData.SAMPLE_KFS_PROFILES[1]);
+  assert.equal(rec.borrower_id, 'BRW-4410');
   assert.deepEqual(rec.regulatory_baselines, kfsData.RBI_REGULATORY_BASELINES);
   assert.equal(rec.kfs_validity_working_days, 3);
   assert.equal(rec.direct_bank_disbursal_verified, true);
-  assert.equal(rec.apr_analysis.apr_mismatch_warning, true);
 
   // Late fee notes non-capitalization / non-compounding RBI rule
   const lateRbi = QAEngine.processQuery('what if I miss 5 days', 'en');
   assert.match(lateRbi.display_text, /cannot be capitalized or compounded/i);
 
-  // Cooling-off general & specific proportionate APR payoff ("what if I cancel after 2 days?")
+  // "What if I miss one EMI?" must NOT parse "one" as 1 day
+  assert.equal(QAEngine.extractDays('What if I miss one EMI?'), null);
+  const missOneEmi = QAEngine.processQuery('What if I miss one EMI?', 'en');
+  assert.equal(missOneEmi.needs_clarification, true);
+  assert.equal(missOneEmi.matched_intent, 'late_fee_needs_days');
+
+  // parseSpokenAmount("3 days times 150 is 450") returns 450 (not 3)
+  assert.equal(QAEngine.parseSpokenAmount('3 days times 150 is 450'), 450);
+  assert.equal(QAEngine.parseSpokenAmount('3 days times 150 is 450', 450), 450);
+
+  // Parameterized foreclosure charge > 0 across all 4 languages (never claims ZERO)
+  const kfsFee500 = { ...kfsData.LENDER_KFS_DATA, foreclosure_charge: 500 };
+  for (const l of ['en', 'ml', 'hi', 'ta']) {
+    const fcRes = QAEngine.processQuery('foreclosure charge', l, kfsFee500);
+    assert.match(fcRes.display_text, /500/);
+    assert.doesNotMatch(fcRes.display_text, /ZERO|പൂജ്യം|शून्य|பூஜ்ஜியம்/i);
+  }
+
+  // Cooling-off payoff: proportionate_retained default vs refunded_in_full (DOR.CRE.REC.266 §11(2))
   const cool2 = QAEngine.processQuery('what if I cancel after 2 days?', 'en');
   assert.equal(cool2.handler, 'APPROVED_FAQ_LOOKUP');
   assert.equal(cool2.matched_intent, 'cooling_off_payoff_calculation');
   assert.equal(cool2.cooling_off_payoff.daysHeld, 2);
   assert.equal(cool2.cooling_off_payoff.penalty, 0);
-  // 47000 * 0.3078 * (2/365) = 79.27 -> 79 => totalPayoff = 47079
   assert.equal(cool2.cooling_off_payoff.proportionateInterest, 79);
-  assert.equal(cool2.cooling_off_payoff.totalPayoff, 47079);
+  assert.equal(cool2.cooling_off_payoff.retainedProcessingFee, 17);
+  assert.equal(cool2.cooling_off_payoff.totalPayoff, 47096);
   assert.match(cool2.display_text, /proportionate APR/i);
+
+  const cool2Refund = QAEngine.processQuery(
+    'what if I cancel after 2 days?',
+    'en',
+    { ...kfsData.LENDER_KFS_DATA, processing_fee_retention_policy: 'refunded_in_full' }
+  );
+  assert.equal(cool2Refund.cooling_off_payoff.retainedProcessingFee, 0);
+  assert.equal(cool2Refund.cooling_off_payoff.totalPayoff, 47079);
 
   // GRO FAQ handler
   const groRes = QAEngine.processQuery('Who is the Grievance Redressal Officer for complaints?', 'en');
@@ -560,7 +603,8 @@ test('FOIR 50% Debt-Burden Alert, Privacy/Recovery/CIBIL FAQs, and QR Take-Home 
   const recovery = QAEngine.processQuery('When can recovery agents call me without harassment?', 'en');
   assert.equal(recovery.handler, 'APPROVED_FAQ_LOOKUP');
   assert.equal(recovery.matched_intent, 'recovery_agent_inquiry');
-  assert.match(recovery.display_text, /8:00 AM and 7:00 PM/i);
+  assert.match(recovery.display_text, /9:00 AM and 6:00 PM/i);
+  assert.match(recovery.display_text, /DOR\.MCS\.REC\.281/);
 
   const cibil = QAEngine.processQuery('How does late EMI affect my CIBIL credit score?', 'en');
   assert.equal(cibil.handler, 'APPROVED_FAQ_LOOKUP');
@@ -619,6 +663,33 @@ test('FOIR 50% Debt-Burden Alert, Privacy/Recovery/CIBIL FAQs, and QR Take-Home 
     assert.match(html, /Radhika Nair/);
     assert.match(html, /47,000/);
     assert.match(html, /receipt-replay-btn/);
+
+    // GET /api/audit masks PII by default
+    const auditMaskedRes = await fetch(`${base}/api/audit`);
+    assert.equal(auditMaskedRes.status, 200);
+    const auditMaskedJson = await auditMaskedRes.json();
+    assert.equal(auditMaskedJson.pii_masked, true);
+    assert.equal(auditMaskedJson.records[0].borrower_name, '[BORROWER_REDACTED]');
+    assert.equal(auditMaskedJson.records[0].borrower_id, '[BORROWER_ID_REDACTED]');
+
+    // Malayalam receipt localizes spoken replayText into Malayalam
+    const sidMl = 'KFS-VNI-ML-RECEIPT';
+    const recMl = appModule.buildFinalRecord({
+      sessionId: sidMl,
+      selectedLang: 'ml',
+      consentTimestamp: '2026-12-12T00:00:00.000Z',
+      qaInteractions: [],
+      scenarioState: { q1: { passed: true, attempts: 1 }, q2: { passed: true, attempts: 1 } },
+      humanAgentNeeded: false
+    }, kfsData.LENDER_KFS_DATA);
+    await fetch(`${base}/api/audit`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(recMl)
+    });
+    const recMlRes = await fetch(`${base}/receipt/${sidMl}`);
+    const recMlHtml = await recMlRes.text();
+    assert.match(recMlHtml, /കെ എഫ് എസ് വാണി രസീത്/);
   } finally {
     srv.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });

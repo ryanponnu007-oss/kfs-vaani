@@ -200,19 +200,62 @@
     <section class="slide">
       <div>
         <div class="slide-num">Slide 06 · Regulatory Tailwinds</div>
-        <h2>Compliance-as-Code Mapped Directly to RBI Circulars</h2>
+        <h2>Compliance-as-Code Mapped Directly to RBI Master Directions</h2>
         <table>
           <thead><tr><th>Regulation</th><th>KFS Vaani Control</th></tr></thead>
           <tbody>
-            <tr><td>RBI/2024-25/18 (KFS Circular)</td><td>Unique Proposal ID, >=3 working-day validity, all-inclusive IRR APR mismatch detector</td></tr>
-            <tr><td>Digital Lending Directions, 2025</td><td>Cooling-off payoff calculator, direct RE bank flow &amp; CIMS DLA verification, 30-day RB-IOS SLA</td></tr>
-            <tr><td>RBI/2023-24/53 (Penal Charges)</td><td>Non-capitalized per-day penal math + explicit borrower teach-back check</td></tr>
-            <tr><td>MFI Directions, 2022</td><td>Real-time 50% FOIR debt-burden alert &amp; ₹3L annual household income check</td></tr>
-            <tr><td>DPDP Rules, 2025</td><td>Automated PII redaction before external LLMs, revocable consent, anti-snooping FAQs</td></tr>
+            <tr><td>RBI/2024-25/18 (KFS Circular)</td><td>Unique Proposal ID, &ge;3 working-day validity, all-inclusive IRR APR mismatch detector &amp; Annex C schedule</td></tr>
+            <tr><td>DOR.CRE.REC.266 (Digital Lending, Nov 28, 2025)</td><td>Cooling-off payoff (&sect;11(2) pro-rata vs full refund), direct RE bank flow &amp; CIMS DLA check, 30-day RB-IOS SLA</td></tr>
+            <tr><td>DOR.MCS.REC.281 (Microfinance, Nov 28, 2025)</td><td>50% FOIR alert, ₹3L income cap, ₹0 foreclosure penalty, strictly <strong>9 AM–6 PM (&sect;91(2))</strong> recovery limit</td></tr>
+            <tr><td>DOR.MCS.REC.102 (Jun 15, 2026) &amp; RBI/2026-27/327 (Dec 10, 2026)</td><td>Dark Patterns / Mis-selling ban + RAAI Governance: anti-coercion gate &amp; deterministic number guard</td></tr>
+            <tr><td>RBI/2023-24/53 &amp; DPDP Rules, 2025</td><td>Non-capitalized penal math, automated PII redaction before external LLMs, masked audit API &amp; revocable consent</td></tr>
           </tbody>
         </table>
       </div>
       <div class="footer-note"><span>Enterprise Audit Readiness</span><span>Tamper-Free SHA-256 Receipts</span></div>
+    </section>
+
+    <!-- Slide 6B: TAM / SAM / SOM & ARR Bridge -->
+    <section class="slide">
+      <div>
+        <div class="slide-num">Slide 06B · Market Sizing &amp; ARR Bridge</div>
+        <h2>India NBFC &amp; MFI Voice Compliance Market (TAM / SAM / SOM)</h2>
+        <div class="grid-3">
+          <div class="card"><strong>TAM (India Retail &amp; MFI Disbursals)</strong><div class="metric">₹1,800+ Cr</div>~180M+ annual digital/MFI/MSME retail loans &times; KFS verification + compliant collections stack.</div>
+          <div class="card"><strong>SAM (NBFCs &amp; MFIs with Vernacular Gap)</strong><div class="metric">₹420 Cr ARR</div>~35M+ annual Tier-2/3 loans across ~180 regulated NBFCs, MFIs &amp; fintech LSPs requiring vernacular KFS consent.</div>
+          <div class="card"><strong>SOM (Year 3 Obtainable Share)</strong><div class="metric">₹30–₹45 Cr ARR</div>8–10% of target mid/large NBFC segment + Phase 2 compliant collections (9 AM–6 PM MFI / 8 AM–7 PM general).</div>
+        </div>
+        <table style="margin-top:14px;">
+          <thead><tr><th>ARR Bridge Stage</th><th>Accounts &amp; Volume</th><th>Product Mix</th><th>Annualized Revenue</th></tr></thead>
+          <tbody>
+            <tr><td>Pre-Seed Pilots</td><td>3–5 mid-size NBFCs (~12k–18k/mo)</td><td>KFS Vaani Onboarding (Model C)</td><td>₹45L – ₹60L ARR run-rate</td></tr>
+            <tr><td>Year 1 Target</td><td>20–25 NBFC/LSPs (~110k sessions/mo)</td><td>₹50k/mo SaaS + ₹15/session</td><td><strong>₹2 – ₹3 Cr ARR</strong></td></tr>
+            <tr><td>Year 3 Target</td><td>65+ Lenders + Phase 2 Collections</td><td>KFS Consent + 9AM–6PM/8AM–7PM Voice Collections</td><td><strong>₹30 – ₹45 Cr ARR</strong></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="footer-note"><span>Bottom-Up Model C Sizing</span><span>₹2 Cr &rarr; ₹45 Cr ARR Bridge</span></div>
+    </section>
+
+    <!-- Slide 6C: Competitor Matrix & Conversion Protection -->
+    <section class="slide">
+      <div>
+        <div class="slide-num">Slide 06C · Competitive Landscape</div>
+        <h2>Why Generic Voicebots &amp; e-Sign Stacks Miss RBI KFS Guardrails</h2>
+        <table>
+          <thead><tr><th>Capability</th><th>Gnani.ai / Generic Voicebots</th><th>Sarvam Enterprise APIs</th><th>Leegality / Digio e-Sign</th><th>In-House Tele-Caller BPO</th><th>KFS Vaani</th></tr></thead>
+          <tbody>
+            <tr><td>Zero-Hallucination Math</td><td>LLM risk</td><td>Raw ASR/TTS infra only</td><td>Static PDF only</td><td>Manual errors</td><td><strong>100% Deterministic Sandwich</strong></td></tr>
+            <tr><td>12-Point RBI &amp; IRR Firewall</td><td>No</td><td>No</td><td>Document workflow only</td><td>Checklist varies</td><td><strong>Built-in (DOR.CRE.266/281)</strong></td></tr>
+            <tr><td>Cost / Session</td><td>Enterprise custom</td><td>API usage only</td><td>e-Sign + voice gap</td><td>~₹85 / loan</td><td><strong>₹10–₹15 / session</strong></td></tr>
+            <tr><td>Open 1-Sentence Teach-Back</td><td>No KFS grading</td><td>No</td><td>No</td><td>Slow (5–8 min)</td><td><strong>&lt;60 sec + Anti-Coercion</strong></td></tr>
+          </tbody>
+        </table>
+        <ul style="margin-top:12px;">
+          <li><strong>Conversion Drop-Off Mitigation:</strong> Sub-60s voice flow with one-tap chips &amp; editable input prevents dialect ASR retries from stalling good borrowers—non-blocking <code>HOLD_FOR_HUMAN_AGENT</code> routes only genuine misses/coercion.</li>
+        </ul>
+      </div>
+      <div class="footer-note"><span>Infra Partner vs Compliance Stack</span><span>Co-exists with Leegality &amp; Sarvam</span></div>
     </section>
 
     <!-- Slide 7 -->
@@ -263,10 +306,28 @@
           <div class="card"><strong>Year 3 Target</strong><div class="metric">₹30–₹45 Cr ARR</div>Phase 2 expansion into RBI-compliant 8 AM–7 PM soft collections &amp; cooling-off retention.</div>
         </div>
         <ul style="margin-top:16px;">
-          <li><strong>Phase 2 Retention Wedge:</strong> Same multilingual voice infrastructure powers compliant 8 AM–7 PM reminder &amp; DPD 1–30 collections without third-party harassment.</li>
+          <li><strong>Phase 2 Retention Wedge:</strong> Same multilingual voice infrastructure powers compliant reminder &amp; DPD 1–30 collections (MFI 9 AM–6 PM per DOR.MCS.REC.281 &sect;91(2) / General 8 AM–7 PM) without third-party harassment.</li>
         </ul>
       </div>
       <div class="footer-note"><span>Disciplined ARR Progression</span><span>Cloud + Security First</span></div>
+    </section>
+
+    <!-- Slide 9B: Key Risks & Challenges -->
+    <section class="slide">
+      <div>
+        <div class="slide-num">Slide 09B · Risks, Challenges &amp; Mitigations</div>
+        <h2>Operational &amp; Regulatory Risk Engineering</h2>
+        <table>
+          <thead><tr><th>Risk / Challenge</th><th>Operational Impact</th><th>KFS Vaani Mitigation</th></tr></thead>
+          <tbody>
+            <tr><td>ASR Dialect False-Holds</td><td>Rural accents misheard as wrong amounts &rarr; excess human callback load</td><td>Multi-script/phonetic normalization + inline text edit + instant tap-option fallback</td></tr>
+            <tr><td>Public / Foreign TTS Fallback</td><td>Production NBFCs require sovereign India data residency</td><td>Phase out Google TTS fallback completely in production; run Sarvam / India-hosted TTS in <code>ap-south-1</code></td></tr>
+            <tr><td>LSP PII &amp; DPDP 2025 Scope</td><td>Strict limits on LSPs storing borrower phone/bank accounts</td><td><code>redactPiiForExternalLlm()</code>, PII-masked audit API by default, zero client PII persisted</td></tr>
+            <tr><td>NBFC Enterprise Sales Cycles</td><td>IT, InfoSec &amp; Risk committee sign-off takes 6–12 weeks</td><td>Drop-in webview SDK + Twilio TwiML IVR webhook requiring zero core-CBS overhaul</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="footer-note"><span>De-risked Enterprise Rollout</span><span>DPDP 2025 &amp; CERT-In Aligned</span></div>
     </section>
 
     <!-- Slide 10 -->

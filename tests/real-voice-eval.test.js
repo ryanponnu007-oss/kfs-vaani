@@ -140,6 +140,15 @@ test('evaluateRbiComplianceFirewall validates 12 deterministic RBI & DPDP checks
   assert.equal(badFw.checks.find(c => c.id === 'foir_50_cap').status, 'FAIL');
   assert.equal(badFw.checks.find(c => c.id === 'mfi_3l_household_income').status, 'WARNING');
   assert.equal(badFw.checks.find(c => c.id === 'recovery_hours_dpdp_consent').status, 'FAIL');
+
+  // normalizeKFS MUST NOT auto-default omitted compliance booleans to true
+  const minimalKfs = kfsData.normalizeKFS({ loan_amount: 50000, monthly_emi: 4600, tenure_months: 12 });
+  assert.equal(minimalKfs.direct_bank_disbursal_verified, null);
+  assert.equal(minimalKfs.cims_dla_verified, null);
+  assert.equal(minimalKfs.dpdp_consent_revocable, null);
+  const minimalFw = kfsData.evaluateRbiComplianceFirewall(minimalKfs);
+  assert.equal(minimalFw.checks.find(c => c.id === 'direct_bank_and_cims_dla').status, 'FAIL');
+  assert.equal(minimalFw.checks.find(c => c.id === 'recovery_hours_dpdp_consent').status, 'FAIL');
 });
 
 // =========================================================================
@@ -270,7 +279,7 @@ test('DPDP PII redaction, /api/parse-kfs scan/fallback, TwiML webhooks, and pitc
   try {
     const baseMock = `http://127.0.0.1:${srvMock.address().port}`;
 
-    // Verify Gemini mock received redacted KFS ONLY
+    // Verify Gemini mock received redacted KFS ONLY AND masked account digits in spoken_text get rejected
     const aiRes = await fetch(`${baseMock}/api/agent`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -281,6 +290,17 @@ test('DPDP PII redaction, /api/parse-kfs scan/fallback, TwiML webhooks, and pitc
     assert.equal(observedGeminiKfs.borrower_name, '[BORROWER]');
     assert.equal(observedGeminiKfs.borrower_phone, '[MASKED_PHONE]');
     assert.equal(observedGeminiKfs.disbursal_bank_account, '[MASKED_ACCOUNT]');
+
+    const { validateAgentNumbers } = require('../server.js');
+    const redactedRadhika = redactPiiForExternalLlm(kfsData.LENDER_KFS_DATA);
+    const maskedDigitsCheck = validateAgentNumbers(
+      { headline: 'Account check', display_text: 'Confirmed', spoken_text: 'Sending to account 4921' },
+      redactedRadhika,
+      kfsData.calculateLoanSummary(kfsData.LENDER_KFS_DATA),
+      {}
+    );
+    assert.equal(maskedDigitsCheck.valid, false);
+    assert.ok(maskedDigitsCheck.unverified.includes(4921));
 
     // Verify /api/parse-kfs normalizes, redacts leaked PII, & evaluates 12-point firewall
     const fd2 = new FormData();
