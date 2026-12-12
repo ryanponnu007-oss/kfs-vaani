@@ -376,24 +376,65 @@ test('RBI Compliance: IRR APR (~30.78%), mismatch warning, metadata, baselines, 
     assert.doesNotMatch(fcRes.display_text, /ZERO|പൂജ്യം|शून्य|பூஜ்ஜியம்/i);
   }
 
-  // Cooling-off payoff: proportionate_retained default vs refunded_in_full (DOR.CRE.REC.266 §11(2))
+  // Cooling-off payoff: proportionate_retained uses nominal_interest_rate (18.5% -> ₹48 + ₹17 pro-rata fee = ₹47,065)
+  // so processing fee is NOT double-counted; refunded_in_full / zero-fee falls back to effectiveApr (30.78% -> ₹79).
   const cool2 = QAEngine.processQuery('what if I cancel after 2 days?', 'en');
   assert.equal(cool2.handler, 'APPROVED_FAQ_LOOKUP');
   assert.equal(cool2.matched_intent, 'cooling_off_payoff_calculation');
   assert.equal(cool2.cooling_off_payoff.daysHeld, 2);
   assert.equal(cool2.cooling_off_payoff.penalty, 0);
-  assert.equal(cool2.cooling_off_payoff.proportionateInterest, 79);
+  assert.equal(cool2.cooling_off_payoff.appliedRatePercent, 18.5);
+  assert.equal(cool2.cooling_off_payoff.proportionateInterest, 48);
   assert.equal(cool2.cooling_off_payoff.retainedProcessingFee, 17);
-  assert.equal(cool2.cooling_off_payoff.totalPayoff, 47096);
-  assert.match(cool2.display_text, /proportionate APR/i);
+  assert.equal(cool2.cooling_off_payoff.totalPayoff, 47065);
+  assert.match(cool2.display_text, /proportionate interest/i);
 
   const cool2Refund = QAEngine.processQuery(
     'what if I cancel after 2 days?',
     'en',
     { ...kfsData.LENDER_KFS_DATA, processing_fee_retention_policy: 'refunded_in_full' }
   );
+  assert.equal(cool2Refund.cooling_off_payoff.appliedRatePercent, 30.78);
+  assert.equal(cool2Refund.cooling_off_payoff.proportionateInterest, 79);
   assert.equal(cool2Refund.cooling_off_payoff.retainedProcessingFee, 0);
   assert.equal(cool2Refund.cooling_off_payoff.totalPayoff, 47079);
+
+  const zeroFeePayoff = kfsData.calculateCoolingOffPayoff(
+    2,
+    { ...kfsData.LENDER_KFS_DATA, processing_fee: 0, net_disbursed: 50000 }
+  );
+  assert.equal(zeroFeePayoff.retainedProcessingFee, 0);
+  assert.equal(zeroFeePayoff.appliedRatePercent, zeroFeePayoff.effectiveAprPercent);
+
+  // Anti-coercion toggle reset clears HOLD when coercion was the only flag, preserving other holds
+  const coercedThenCleared = {
+    sessionId: 'KFS-VNI-COERCION-RESET',
+    consentTimestamp: '2026-12-12T00:00:00.000Z',
+    qaInteractions: [],
+    scenarioState: { q1: { passed: true, attempts: 1 }, q2: { passed: true, attempts: 1 } },
+    coercionReported: true,
+    coercionConfirmed: true,
+    humanAgentNeeded: true,
+    escalationReasons: ['COERCION_OR_BRIBE_REPORTED']
+  };
+  appModule.clearCoercionFlag(coercedThenCleared);
+  assert.equal(coercedThenCleared.coercionReported, false);
+  assert.deepEqual(coercedThenCleared.escalationReasons, []);
+  assert.equal(coercedThenCleared.humanAgentNeeded, false);
+  const cleanRec = appModule.buildFinalRecord(coercedThenCleared, kfsData.LENDER_KFS_DATA);
+  assert.equal(cleanRec.anti_coercion_check.status, 'FREE_CONSENT_CONFIRMED');
+  assert.equal(cleanRec.disbursal_status, 'PROCEED_TO_ESIGN');
+
+  const mixedHoldState = {
+    scenarioState: { q1: { passed: true, attempts: 1 }, q2: { passed: true, attempts: 1 } },
+    coercionReported: true,
+    coercionConfirmed: true,
+    humanAgentNeeded: true,
+    escalationReasons: ['OUT_OF_SCOPE_QUESTION', 'COERCION_OR_BRIBE_REPORTED']
+  };
+  appModule.clearCoercionFlag(mixedHoldState);
+  assert.deepEqual(mixedHoldState.escalationReasons, ['OUT_OF_SCOPE_QUESTION']);
+  assert.equal(mixedHoldState.humanAgentNeeded, true);
 
   // GRO FAQ handler
   const groRes = QAEngine.processQuery('Who is the Grievance Redressal Officer for complaints?', 'en');

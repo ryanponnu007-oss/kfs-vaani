@@ -378,8 +378,11 @@ function calculateCoolingOffPayoff(daysHeld, kfs, policyOverride = null) {
   const safeDays = Math.max(0, parseInt(daysHeld, 10) || 0);
   const freq = String(active.repayment_frequency || 'monthly').toLowerCase();
   const effectiveApr = calculateEffectiveAPR(active.net_disbursed, active.monthly_emi, active.tenure_months, freq);
+  const parsedNominal = parsePrintedAprNumeric(active.nominal_interest_rate);
+  const nominalIrr = calculateEffectiveAPR(active.loan_amount, active.monthly_emi, active.tenure_months, freq);
+  const nominalRate = parsedNominal !== null ? parsedNominal : (nominalIrr > 0 ? nominalIrr : effectiveApr);
+
   const principal = active.net_disbursed;
-  const proportionateInterest = Math.round(principal * (effectiveApr / 100) * (safeDays / 365));
   const policyRaw = String(policyOverride || active.processing_fee_retention_policy || 'proportionate_retained').toLowerCase();
   const policy = policyRaw === 'refunded_in_full' ? 'refunded_in_full' : 'proportionate_retained';
   const daysPerPeriod = freq === 'weekly' ? 7 : (freq === 'fortnightly' ? 14 : 30);
@@ -389,6 +392,13 @@ function calculateCoolingOffPayoff(daysHeld, kfs, policyOverride = null) {
     ? Math.round(processingFee * Math.min(1, safeDays / totalTermDays))
     : 0;
   const refundedProcessingFee = Math.max(0, processingFee - retainedProcessingFee);
+
+  // Avoid double-counting processing fees: when pro-rata fee is retained and fee > 0,
+  // apply nominal interest rate; fall back to effectiveApr only when fees are 0 or refunded in full.
+  const appliedRate = (policy === 'proportionate_retained' && processingFee > 0)
+    ? nominalRate
+    : effectiveApr;
+  const proportionateInterest = Math.round(principal * (appliedRate / 100) * (safeDays / 365));
   const totalPayoff = principal + proportionateInterest + retainedProcessingFee;
   const withinCoolingOff = safeDays <= active.cooling_off_days;
 
@@ -398,6 +408,8 @@ function calculateCoolingOffPayoff(daysHeld, kfs, policyOverride = null) {
     withinCoolingOff: withinCoolingOff,
     disbursedPrincipal: principal,
     effectiveAprPercent: effectiveApr,
+    appliedRatePercent: appliedRate,
+    nominalRatePercent: nominalRate,
     proportionateInterest: proportionateInterest,
     processingFeeRetentionPolicy: policy,
     retainedProcessingFee: retainedProcessingFee,
@@ -405,8 +417,8 @@ function calculateCoolingOffPayoff(daysHeld, kfs, policyOverride = null) {
     penalty: 0,
     totalPayoff: totalPayoff,
     formula: policy === 'proportionate_retained'
-      ? `${formatRupees(principal)} + (${formatRupees(principal)} × ${effectiveApr}% × ${safeDays}/365 = ${formatRupees(proportionateInterest)}) + ${formatRupees(retainedProcessingFee)} pro-rata fee (${formatRupees(refundedProcessingFee)} refunded) + ₹0 penalty = ${formatRupees(totalPayoff)}`
-      : `${formatRupees(principal)} + (${formatRupees(principal)} × ${effectiveApr}% × ${safeDays}/365 = ${formatRupees(proportionateInterest)}) + ₹0 fee (${formatRupees(refundedProcessingFee)} refunded) + ₹0 penalty = ${formatRupees(totalPayoff)}`
+      ? `${formatRupees(principal)} + (${formatRupees(principal)} × ${appliedRate}% × ${safeDays}/365 = ${formatRupees(proportionateInterest)}) + ${formatRupees(retainedProcessingFee)} pro-rata fee (${formatRupees(refundedProcessingFee)} refunded) + ₹0 penalty = ${formatRupees(totalPayoff)}`
+      : `${formatRupees(principal)} + (${formatRupees(principal)} × ${appliedRate}% × ${safeDays}/365 = ${formatRupees(proportionateInterest)}) + ₹0 fee (${formatRupees(refundedProcessingFee)} refunded) + ₹0 penalty = ${formatRupees(totalPayoff)}`
   };
 }
 

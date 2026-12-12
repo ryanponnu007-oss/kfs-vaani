@@ -90,6 +90,19 @@
     return 'PROCEED_TO_ESIGN';
   }
 
+  function clearCoercionFlag(customState) {
+    const st = customState || state;
+    st.coercionReported = false;
+    st.coercionConfirmed = true;
+    st.escalationReasons = (st.escalationReasons || []).filter(
+      reason => reason !== 'COERCION_OR_BRIBE_REPORTED'
+    );
+    const hasRemainingReasons = st.escalationReasons.length > 0;
+    const statusFromScenario = computeDisbursalStatus(false, st.scenarioState, st);
+    st.humanAgentNeeded = hasRemainingReasons || statusFromScenario === 'HOLD_FOR_HUMAN_AGENT';
+    return st;
+  }
+
   async function uploadKfsDocument(file) {
     if (!file) return;
     if (typeof fetch !== 'function' || isStaticHostingMode()) {
@@ -893,7 +906,7 @@
 
         <!-- Big Hold-to-Speak / Tap-to-Speak Mic Button + Editable Text Fallback -->
         <div class="voice-input-station">
-          <button type="button" id="mic-speak-btn" class="mic-sphere-btn">
+          <button type="button" id="mic-speak-btn" class="mic-sphere-btn" aria-label="Tap to Speak" title="Tap to Speak">
             <div class="mic-pulse-ring"></div>
             <i class="fa-solid fa-microphone text-white"></i>
           </button>
@@ -1440,7 +1453,7 @@
               id="s4-summary-input"
               class="qa-text-input"
               style="min-height: 44px;"
-              placeholder="e.g. 47000 bank, 4600 EMI, 150 late fee..."
+              placeholder="Speak or type your loan summary in ₹..."
               aria-label="One-sentence summary teach-back"
             />
             <button type="button" id="s4-summary-send" class="btn btn-outline btn-sm" style="min-height: 44px;">
@@ -1765,13 +1778,16 @@
     const s4CoercionBox = container.querySelector('#s4-coercion-box');
     if (s4CoercionNo && s4CoercionYes && s4CoercionBox) {
       s4CoercionNo.addEventListener('click', () => {
-        state.coercionReported = false;
-        state.coercionConfirmed = true;
+        clearCoercionFlag(state);
         s4CoercionBox.classList.remove('flagged');
         s4CoercionNo.classList.add('selected');
         s4CoercionYes.classList.remove('selected');
         AudioEngine.playTone('success');
-        logInspectorEvent('ANTI_COERCION_CHECK', 'BorrowerAttestation', { coercionReported: false });
+        logInspectorEvent('ANTI_COERCION_CHECK', 'BorrowerAttestation', {
+          coercionReported: false,
+          human_agent_needed: state.humanAgentNeeded
+        });
+        renderInspector();
       });
       s4CoercionYes.addEventListener('click', () => {
         state.coercionReported = true;
@@ -2162,14 +2178,18 @@
     const s5CoercionYes = container.querySelector('#s5-coercion-yes-btn');
     if (s5CoercionNo) {
       s5CoercionNo.addEventListener('click', () => {
-        state.coercionConfirmed = true;
-        state.coercionReported = false;
+        clearCoercionFlag(state);
         s5CoercionNo.classList.add('selected');
         if (s5CoercionYes) s5CoercionYes.classList.remove('selected');
         const box = container.querySelector('#s5-coercion-box');
         if (box) box.classList.remove('flagged');
         AudioEngine.playTone('success');
-        logInspectorEvent('ANTI_COERCION_CHECK', 'Screen5Confirmation', { coercionReported: false });
+        logInspectorEvent('ANTI_COERCION_CHECK', 'Screen5Confirmation', {
+          coercionReported: false,
+          human_agent_needed: state.humanAgentNeeded
+        });
+        renderScreen5(container);
+        renderInspector();
       });
     }
     if (s5CoercionYes) {
@@ -2623,6 +2643,7 @@
     goToScreen: goToScreen,
     buildFinalRecord: buildFinalRecord,
     computeDisbursalStatus: computeDisbursalStatus,
+    clearCoercionFlag: clearCoercionFlag,
     switchActiveKfsProfile: switchActiveKfsProfile,
     logInspectorEvent: logInspectorEvent
   };

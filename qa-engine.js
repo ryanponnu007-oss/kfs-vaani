@@ -940,25 +940,26 @@
           };
         }
 
+        const appliedRate = payoff.appliedRatePercent || effApr;
         const feeClauseEn = payoff.retainedProcessingFee > 0
           ? ` + pro-rata processing fee ${retainedFeeFmt} (${refundedFeeFmt} refunded)`
           : (kfs.processing_fee > 0 ? ` (${refundedFeeFmt} upfront fee refunded in full)` : '');
 
         let headline = `Cancel After ${requestedDays} ${requestedDays === 1 ? 'Day' : 'Days'}: Return ${totalPayFmt} (₹0 Penalty)`;
-        let displayText = `Within your ${cDays}-day RBI cooling-off window (DOR.CRE.REC.266 §11(2)), you can exit by returning disbursed principal (${netFmt}) + proportionate APR for ${requestedDays} ${requestedDays === 1 ? 'day' : 'days'} (${propIntFmt} at ${effApr}% p.a.)${feeClauseEn} with ₹0 penalty. Total payoff: ${totalPayFmt}.`;
-        let spokenText = `If you cancel after ${requestedDays} days, under RBI cooling-off rules you return a total of ${payoff.totalPayoff} rupees including proportionate APR interest with zero penalty.`;
+        let displayText = `Within your ${cDays}-day RBI cooling-off window (DOR.CRE.REC.266 §11(2)), you can exit by returning disbursed principal (${netFmt}) + proportionate interest for ${requestedDays} ${requestedDays === 1 ? 'day' : 'days'} (${propIntFmt} at ${appliedRate}% p.a.)${feeClauseEn} with ₹0 penalty. Total payoff: ${totalPayFmt}.`;
+        let spokenText = `If you cancel after ${requestedDays} days, under RBI cooling-off rules you return a total of ${payoff.totalPayoff} rupees including proportionate interest with zero penalty.`;
 
         if (langCode === "ml") {
           headline = `${requestedDays} ദിവസത്തിന് ശേഷം റദ്ദാക്കിയാൽ: ${totalPayFmt} (₹0 പിഴ)`;
-          displayText = `${cDays} ദിവസത്തെ കൂളിംഗ്-ഓഫ് കാലാവധിക്കുള്ളിൽ (DOR.CRE.REC.266 §11(2)), ലഭിച്ച മുതൽ (${netFmt}) + ${requestedDays} ദിവസത്തെ ആനുപാതിക APR പലിശ (${propIntFmt}) + പ്രൊ-റേറ്റ ഫീസ് (${retainedFeeFmt}; ${refundedFeeFmt} റീഫണ്ട്) ചേർത്ത് ആകെ ${totalPayFmt} നൽകി ₹0 പിഴയോടെ റദ്ദാക്കാം.`;
+          displayText = `${cDays} ദിവസത്തെ കൂളിംഗ്-ഓഫ് കാലാവധിക്കുള്ളിൽ (DOR.CRE.REC.266 §11(2)), ലഭിച്ച മുതൽ (${netFmt}) + ${requestedDays} ദിവസത്തെ ആനുപാതിക പലിശ (${propIntFmt} @ ${appliedRate}%) + പ്രൊ-റേറ്റ ഫീസ് (${retainedFeeFmt}; ${refundedFeeFmt} റീഫണ്ട്) ചേർത്ത് ആകെ ${totalPayFmt} നൽകി ₹0 പിഴയോടെ റദ്ദാക്കാം.`;
           spokenText = `${requestedDays} ദിവസത്തിന് ശേഷം റദ്ദാക്കിയാൽ ആകെ ${payoff.totalPayoff} രൂപ നൽകിയാൽ മതി. പിഴ പൂജ്യം രൂപയാണ്.`;
         } else if (langCode === "hi") {
           headline = `${requestedDays} दिन बाद रद्द करने पर कुल राशि: ${totalPayFmt} (₹0 पेनाल्टी)`;
-          displayText = `${cDays}-दिन की कूलिंग-ऑफ अवधि (DOR.CRE.REC.266 §11(2)) में, वितरित मूलधन (${netFmt}) + ${requestedDays} दिन का आनुपातिक APR ब्याज (${propIntFmt}) + आनुपातिक शुल्क (${retainedFeeFmt}; ${refundedFeeFmt} रिफंड) कुल ${totalPayFmt} देकर ₹0 पेनाल्टी पर रद्द कर सकते हैं।`;
+          displayText = `${cDays}-दिन की कूलिंग-ऑफ अवधि (DOR.CRE.REC.266 §11(2)) में, वितरित मूलधन (${netFmt}) + ${requestedDays} दिन का आनुपातिक ब्याज (${propIntFmt} @ ${appliedRate}%) + आनुपातिक शुल्क (${retainedFeeFmt}; ${refundedFeeFmt} रिफंड) कुल ${totalPayFmt} देकर ₹0 पेनाल्टी पर रद्द कर सकते हैं।`;
           spokenText = `${requestedDays} दिन बाद लोन रद्द करने पर आपको कुल ${payoff.totalPayoff} रुपये देने होंगे, पेनाल्टी शून्य है।`;
         } else if (langCode === "ta") {
           headline = `${requestedDays} நாட்களுக்குப் பிறகு ரத்து செய்தால்: ${totalPayFmt} (₹0 அபராதம்)`;
-          displayText = `${cDays} நாள் கூலிங்-ஆஃப் அவகாசத்தில் (DOR.CRE.REC.266 §11(2)), வழங்கப்பட்ட அசல் (${netFmt}) + ${requestedDays} நாட்களுக்கான விகிதாச்சார APR வட்டி (${propIntFmt}) + விகிதாச்சாரக் கட்டணம் (${retainedFeeFmt}; ${refundedFeeFmt} திரும்ப) சேர்த்து மொத்தம் ${totalPayFmt} செலுத்தி ₹0 அபராதத்துடன் ரத்து செய்யலாம்.`;
+          displayText = `${cDays} நாள் கூலிங்-ஆஃப் அவகாசத்தில் (DOR.CRE.REC.266 §11(2)), வழங்கப்பட்ட அசல் (${netFmt}) + ${requestedDays} நாட்களுக்கான விகிதாச்சார வட்டி (${propIntFmt} @ ${appliedRate}%) + விகிதாச்சாரக் கட்டணம் (${retainedFeeFmt}; ${refundedFeeFmt} திரும்ப) சேர்த்து மொத்தம் ${totalPayFmt} செலுத்தி ₹0 அபராதத்துடன் ரத்து செய்யலாம்.`;
           spokenText = `${requestedDays} நாட்களுக்குப் பிறகு ரத்து செய்தால் மொத்தம் ${payoff.totalPayoff} ரூபாய் செலுத்தினால் போதும். அபராதம் பூஜ்ஜியம் ரூபாய்.`;
         }
 

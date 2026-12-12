@@ -104,6 +104,8 @@ async function runViewportE2E(browser, baseUrl, viewport) {
     // -----------------------------------------------------------------------
     await page.waitForSelector('#qa-text-input');
     await assertNoHorizontalOverflow(page, `${viewport.name}-S3`);
+    assert.equal(await page.getAttribute('#mic-speak-btn', 'aria-label'), 'Tap to Speak');
+    assert.equal(await page.getAttribute('#mic-speak-btn', 'title'), 'Tap to Speak');
 
     await page.fill('#qa-text-input', 'what if I miss 5 days');
     await page.click('#qa-send-btn');
@@ -132,9 +134,11 @@ async function runViewportE2E(browser, baseUrl, viewport) {
     await page.waitForSelector('#s4-teachback-input');
     await assertNoHorizontalOverflow(page, `${viewport.name}-S4`);
 
-    // Screen 4 placeholder must NOT leak expected answer 47000
+    // Screen 4 placeholders must NOT leak expected answers 47000 / 4600 / 150
     const q1Placeholder = await page.getAttribute('#s4-teachback-input', 'placeholder');
     assert.doesNotMatch(q1Placeholder || '', /47000|47,000/);
+    const sumPlaceholder = await page.getAttribute('#s4-summary-input', 'placeholder');
+    assert.doesNotMatch(sumPlaceholder || '', /47000|4600|150/);
 
     await page.fill('#s4-teachback-input', '47000');
     await page.click('#s4-teachback-send');
@@ -143,6 +147,8 @@ async function runViewportE2E(browser, baseUrl, viewport) {
     await page.click('#s4-continue-btn');
 
     await page.waitForFunction(() => (document.querySelector('#screen-container')?.textContent || '').includes('Question 2'));
+    // Test toggling Anti-Coercion Yes -> No cleanly resets hold flag
+    await page.click('#s4-coercion-yes-btn');
     await page.click('#s4-coercion-no-btn');
     assert.equal(await page.evaluate(() => document.getElementById('s4-coercion-no-btn')?.classList.contains('selected')), true);
     await page.fill('#s4-teachback-input', '450');
