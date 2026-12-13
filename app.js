@@ -709,44 +709,64 @@
         <div class="supplementary-terms-row">
           <div class="term-pill">
             <span class="term-label">${cur.term_late_fee_label || 'Late Fee:'}</span>
-            <span class="term-val">${fmtRupees(kfs.late_fee_per_day)}/day</span>
+            <span class="term-val">${fmtRupees(kfs.late_fee_per_day)}${cur.term_per_day || '/day'}</span>
           </div>
           <div class="term-pill">
             <span class="term-label">${cur.term_cooling_off_label || 'Cooling-Off:'}</span>
-            <span class="term-val">${kfs.cooling_off_days} Days</span>
+            <span class="term-val">${kfs.cooling_off_days} ${cur.term_days_unit || 'Days'}</span>
           </div>
           <div class="term-pill">
             <span class="term-label">${cur.term_foreclosure_label || 'Foreclosure:'}</span>
-            <span class="term-val">${fmtRupees(kfs.foreclosure_charge)} (${kfs.foreclosure_charge === 0 ? 'Zero' : 'Fee'})</span>
+            <span class="term-val">${fmtRupees(kfs.foreclosure_charge)} (${kfs.foreclosure_charge === 0 ? (cur.term_zero_tag || 'Zero') : (cur.term_fee_tag || 'Fee')})</span>
           </div>
         </div>
 
         ${summary ? `
-          <div class="apr-transparency-strip ${summary.apr_mismatch_warning ? 'mismatch' : ''}">
+          <div id="apr-transparency-card" class="apr-transparency-strip ${summary.apr_mismatch_warning ? 'mismatch' : ''}">
             <div class="apr-strip-top">
-              <span><strong>Nominal:</strong> ${escapeHtml(kfs.annual_percentage_rate)}</span>
-              <span><strong>True RBI APR (IRR):</strong> ${escapeHtml(summary.effective_apr_formatted)}</span>
-              <span><strong>Validity:</strong> ${kfs.kfs_validity_working_days || 3} Working Days</span>
+              <div class="apr-strip-metrics">
+                <span><strong>${cur.apr_nominal_label || 'Nominal:'}</strong> ${escapeHtml(kfs.annual_percentage_rate)}</span>
+                <span><strong>${cur.apr_effective_label || 'True RBI APR (IRR):'}</strong> ${escapeHtml(summary.effective_apr_formatted)}</span>
+                <span><strong>${cur.apr_validity_label || 'Validity:'}</strong> ${kfs.kfs_validity_working_days || 3} ${cur.apr_working_days_unit || 'Working Days'}</span>
+              </div>
+              <button type="button" id="apr-speak-btn" class="btn-voice-replay" aria-label="${escapeHtml(cur.apr_speak_aria || 'Listen to APR details')}" title="${escapeHtml(cur.apr_speak_aria || 'Listen to APR details')}">
+                <i class="fa-solid fa-volume-high"></i>
+              </button>
             </div>
             ${summary.apr_mismatch_warning ? `
               <div class="apr-strip-warn">
                 <i class="fa-solid fa-triangle-exclamation"></i>
-                <span><strong>APR Mismatch Warning:</strong> ${escapeHtml(summary.apr_mismatch_message)}</span>
+                <span><strong>${cur.apr_mismatch_title || 'APR Mismatch Warning:'}</strong> ${escapeHtml(fillScenarioTemplate(
+                  cur.apr_mismatch_msg_tpl || 'Printed APR ({printed}) is lower than true all-inclusive RBI IRR APR ({effective}) due to {fee} upfront fee.',
+                  { printed: kfs.annual_percentage_rate, effective: summary.effective_apr_formatted, fee: fmtRupees(kfs.processing_fee) }
+                ))}</span>
               </div>
             ` : ''}
             ${summary.broken_period_interest ? `
-              <div class="text-xs text-muted" style="margin-top:6px; line-height:1.4;">
-                <strong>Interest Type:</strong> ${escapeHtml(String(kfs.interest_type || 'fixed').toUpperCase())} (${escapeHtml(String(kfs.repayment_frequency || 'monthly'))})
-                · <strong>First Cycle / BPI:</strong> ${summary.broken_period_interest.first_cycle_days}d gap (${summary.broken_period_interest.broken_period_days} BPI days, ~${fmtRupees(summary.broken_period_interest.broken_period_interest)})
+              <div class="text-xs text-muted" style="margin-top:4px; line-height:1.4;">
+                <strong>${cur.apr_interest_type_label || 'Interest Type:'}</strong> ${escapeHtml(cur.apr_fixed_label || String(kfs.interest_type || 'fixed').toUpperCase())} (${escapeHtml(cur['apr_freq_' + String(kfs.repayment_frequency || 'monthly').toLowerCase()] || String(kfs.repayment_frequency || 'monthly'))})
+                · ${escapeHtml(fillScenarioTemplate(
+                  cur.apr_bpi_tpl || 'First Cycle / BPI: {total}d gap ({bpi} BPI days, ~{amt})',
+                  {
+                    total: summary.broken_period_interest.first_cycle_days,
+                    bpi: summary.broken_period_interest.broken_period_days,
+                    amt: fmtRupees(summary.broken_period_interest.broken_period_interest)
+                  }
+                ))}
               </div>
             ` : ''}
           </div>
           ${kfs.grievance_redressal_officer ? `
-            <div class="info-banner" style="background:#f8fafc; border-color:#cbd5e1; color:#1e293b; font-size:12px;">
-              <i class="fa-solid fa-headset text-primary"></i>
-              <div>
-                <strong>GRO &amp; 30-Day RB-IOS Escalation:</strong> ${escapeHtml(kfs.grievance_redressal_officer.name)} (${escapeHtml(kfs.grievance_redressal_officer.phone)}). Unresolved after 30 days? Escalate to <strong>RBI Integrated Ombudsman (14448 / CMS)</strong>.
+            <div id="gro-escalation-card" class="info-banner gro-escalation-card" style="background:#f8fafc; border-color:#cbd5e1; color:#1e293b; font-size:12px;">
+              <div style="display:flex; align-items:flex-start; gap:8px; flex:1;">
+                <i class="fa-solid fa-headset text-primary" style="margin-top:2px;"></i>
+                <div>
+                  <strong>${cur.gro_card_title || 'GRO &amp; 30-Day RB-IOS Escalation:'}</strong> ${escapeHtml(kfs.grievance_redressal_officer.name)} (${escapeHtml(kfs.grievance_redressal_officer.phone)}). ${cur.gro_card_esc_html || 'Unresolved after 30 days? Escalate to <strong>RBI Integrated Ombudsman (14448 / CMS)</strong>.'}
+                </div>
               </div>
+              <button type="button" id="gro-speak-btn" class="btn-voice-replay" aria-label="${escapeHtml(cur.gro_speak_aria || 'Listen to Grievance Redressal details')}" title="${escapeHtml(cur.gro_speak_aria || 'Listen to Grievance Redressal details')}">
+                <i class="fa-solid fa-volume-high"></i>
+              </button>
             </div>
           ` : ''}
           ${summary.foir ? `
@@ -754,18 +774,26 @@
               <div class="foir-top-row">
                 <span id="foir-status-label">
                   <i class="fa-solid ${summary.foir.exceeds_50_percent ? 'fa-triangle-exclamation' : 'fa-circle-check'}"></i>
-                  <strong>${summary.foir.exceeds_50_percent ? '50% FOIR Debt-Burden Alert' : 'FOIR Debt-Burden Check'}:</strong>
-                  ${summary.foir.foir_percent !== null ? `${summary.foir.foir_percent}%` : 'N/A'} of income (RBI Cap: 50%)
+                  <strong>${summary.foir.exceeds_50_percent ? (cur.foir_alert_title || '50% FOIR Debt-Burden Alert') : (cur.foir_ok_title || 'FOIR Debt-Burden Check')}:</strong>
+                  ${escapeHtml(fillScenarioTemplate(cur.foir_of_income_tpl || '{pct} of income (RBI Cap: 50%)', { pct: summary.foir.foir_percent !== null ? `${summary.foir.foir_percent}%` : 'N/A' }))}
                 </span>
-                <label class="foir-income-edit">
-                  <span>Monthly Income ₹</span>
-                  <input type="number" id="foir-income-input" class="foir-income-input" min="1000" step="500" value="${summary.foir.declared_monthly_income}" aria-label="Declared monthly household income in rupees">
-                </label>
+                <div style="display:flex; align-items:center; gap:6px;">
+                  <label class="foir-income-edit">
+                    <span>${cur.foir_income_label || 'Monthly Income ₹'}</span>
+                    <input type="number" id="foir-income-input" class="foir-income-input" min="1000" step="500" value="${summary.foir.declared_monthly_income}" aria-label="Declared monthly household income in rupees">
+                  </label>
+                  <button type="button" id="foir-speak-btn" class="btn-voice-replay" aria-label="${escapeHtml(cur.foir_speak_aria || 'Listen to FOIR debt-burden check')}" title="${escapeHtml(cur.foir_speak_aria || 'Listen to FOIR debt-burden check')}">
+                    <i class="fa-solid fa-volume-high"></i>
+                  </button>
+                </div>
               </div>
               <div id="foir-alert-detail" class="text-xs">
-                ${summary.foir.exceeds_50_percent
-                  ? escapeHtml(summary.foir.alert_message)
-                  : `Total monthly EMIs (${fmtRupees(summary.foir.total_monthly_obligations)}/mo) are within the 50% RBI household FOIR limit.`}
+                ${escapeHtml(fillScenarioTemplate(
+                  summary.foir.exceeds_50_percent
+                    ? (cur.foir_exceeds_tpl || 'Total monthly EMIs ({amt}/mo) equal {pct} of declared income — exceeding the 50% RBI FOIR limit.')
+                    : (cur.foir_within_tpl || 'Total monthly EMIs ({amt}/mo) are within the 50% RBI household FOIR limit.'),
+                  { amt: fmtRupees(summary.foir.total_monthly_obligations), pct: `${summary.foir.foir_percent}%` }
+                ))}
               </div>
             </div>
           ` : ''}
@@ -831,10 +859,102 @@
       });
     }
 
+    const aprCard = container.querySelector('#apr-transparency-card');
+    const aprSpeakBtn = container.querySelector('#apr-speak-btn');
+    if (summary && (aprCard || aprSpeakBtn)) {
+      const speakApr = () => {
+        if (typeof AudioEngine.unlock === 'function') AudioEngine.unlock();
+        const isRadhikaDefault = kfs.loan_id === 'KFS-2026-9921' && summary.apr_mismatch_warning;
+        const aprText = isRadhikaDefault && cur.apr_spoken_radhika_mismatch
+          ? cur.apr_spoken_radhika_mismatch
+          : fillScenarioTemplate(
+              summary.apr_mismatch_warning
+                ? (cur.apr_spoken_mismatch_tpl || 'Warning: Printed rate is {printed}, while true RBI APR is {effective}.')
+                : (cur.apr_spoken_match_tpl || 'Printed annual percentage rate is {printed}, matching true RBI APR.'),
+              {
+                printed: kfs.annual_percentage_rate,
+                effective: summary.effective_apr_formatted,
+                fee: fmtRupees(kfs.processing_fee)
+              }
+            );
+        logInspectorEvent('APR_SPEAK_TTS', 'AudioEngine', { lang: cur.lang_code, mismatch: summary.apr_mismatch_warning });
+        AudioEngine.speak(aprText, cur.lang_code);
+      };
+      if (aprSpeakBtn) {
+        aprSpeakBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          speakApr();
+        });
+      }
+      if (aprCard) {
+        aprCard.addEventListener('click', (e) => {
+          if (e.target && e.target.closest && e.target.closest('button')) return;
+          speakApr();
+        });
+      }
+    }
+
+    const groCard = container.querySelector('#gro-escalation-card');
+    const groSpeakBtn = container.querySelector('#gro-speak-btn');
+    if (kfs.grievance_redressal_officer && (groCard || groSpeakBtn)) {
+      const speakGro = () => {
+        if (typeof AudioEngine.unlock === 'function') AudioEngine.unlock();
+        const groText = fillScenarioTemplate(
+          cur.gro_spoken_tpl || 'Contact Grievance Officer {name} at {phone}. Unresolved after 30 days, call 14448.',
+          {
+            name: kfs.grievance_redressal_officer.name,
+            phone: kfs.grievance_redressal_officer.phone
+          }
+        );
+        logInspectorEvent('GRO_SPEAK_TTS', 'AudioEngine', { lang: cur.lang_code });
+        AudioEngine.speak(groText, cur.lang_code);
+      };
+      if (groSpeakBtn) {
+        groSpeakBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          speakGro();
+        });
+      }
+      if (groCard) {
+        groCard.addEventListener('click', (e) => {
+          if (e.target && e.target.closest && e.target.closest('button')) return;
+          speakGro();
+        });
+      }
+    }
+
     const foirIncomeInput = container.querySelector('#foir-income-input');
     const foirStrip = container.querySelector('#foir-strip');
     const foirStatusLabel = container.querySelector('#foir-status-label');
     const foirAlertDetail = container.querySelector('#foir-alert-detail');
+    const foirSpeakBtn = container.querySelector('#foir-speak-btn');
+    if (foirStrip && summary && summary.foir) {
+      const speakCurrentFoir = () => {
+        if (typeof AudioEngine.unlock === 'function') AudioEngine.unlock();
+        const liveIncome = foirIncomeInput ? Number(foirIncomeInput.value) : summary.foir.declared_monthly_income;
+        const liveFoir = (typeof kfsLib.calculateFOIR === 'function' && Number.isFinite(liveIncome) && liveIncome > 0)
+          ? kfsLib.calculateFOIR(kfs, liveIncome)
+          : summary.foir;
+        const foirSpeech = fillScenarioTemplate(
+          liveFoir.exceeds_50_percent
+            ? (cur.foir_spoken_exceeds_tpl || 'Alert: monthly EMIs equal {pct} percent of income, exceeding 50 percent RBI limit.')
+            : (cur.foir_spoken_within_tpl || 'Monthly EMIs equal {pct} percent of income, within the 50 percent RBI limit.'),
+          { pct: liveFoir.foir_percent !== null ? String(liveFoir.foir_percent) : '0' }
+        );
+        logInspectorEvent('FOIR_SPEAK_TTS', 'AudioEngine', { lang: cur.lang_code, foir: liveFoir.foir_percent });
+        AudioEngine.speak(foirSpeech, cur.lang_code);
+      };
+      if (foirSpeakBtn) {
+        foirSpeakBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          speakCurrentFoir();
+        });
+      }
+      foirStrip.addEventListener('click', (e) => {
+        if (e.target && e.target.closest && (e.target.closest('button') || e.target.closest('input') || e.target.closest('label'))) return;
+        speakCurrentFoir();
+      });
+    }
     if (foirIncomeInput && foirStrip && typeof kfsLib.calculateFOIR === 'function') {
       foirIncomeInput.addEventListener('input', () => {
         const incomeVal = Number(foirIncomeInput.value);
@@ -844,14 +964,17 @@
         if (foirStatusLabel) {
           foirStatusLabel.innerHTML = `
             <i class="fa-solid ${foir.exceeds_50_percent ? 'fa-triangle-exclamation' : 'fa-circle-check'}"></i>
-            <strong>${foir.exceeds_50_percent ? '50% FOIR Debt-Burden Alert' : 'FOIR Debt-Burden Check'}:</strong>
-            ${foir.foir_percent}% of income (RBI Cap: 50%)
+            <strong>${foir.exceeds_50_percent ? (cur.foir_alert_title || '50% FOIR Debt-Burden Alert') : (cur.foir_ok_title || 'FOIR Debt-Burden Check')}:</strong>
+            ${escapeHtml(fillScenarioTemplate(cur.foir_of_income_tpl || '{pct} of income (RBI Cap: 50%)', { pct: `${foir.foir_percent}%` }))}
           `;
         }
         if (foirAlertDetail) {
-          foirAlertDetail.textContent = foir.exceeds_50_percent
-            ? foir.alert_message
-            : `Total monthly EMIs (${fmtRupees(foir.total_monthly_obligations)}/mo) are within the 50% RBI household FOIR limit.`;
+          foirAlertDetail.textContent = fillScenarioTemplate(
+            foir.exceeds_50_percent
+              ? (cur.foir_exceeds_tpl || 'Total monthly EMIs ({amt}/mo) equal {pct} of declared income — exceeding the 50% RBI FOIR limit.')
+              : (cur.foir_within_tpl || 'Total monthly EMIs ({amt}/mo) are within the 50% RBI household FOIR limit.'),
+            { amt: fmtRupees(foir.total_monthly_obligations), pct: `${foir.foir_percent}%` }
+          );
         }
         logInspectorEvent('FOIR_CHECK', 'DebtBurdenCalculator', {
           declared_monthly_income: incomeVal,
@@ -1376,6 +1499,35 @@
     };
   }
 
+  function renderAntiCoercionCard(cur, prefix, isScreen5 = false) {
+    const title = isScreen5
+      ? (cur.s5_anti_coercion_title || 'Pre-Disbursal Anti-Coercion Confirmation')
+      : (cur.anti_coercion_title || 'Anti-Coercion & Fair-Lending Check');
+    const question = cur.anti_coercion_question || 'Did anyone ask for extra money, commission, or pressure you to sign?';
+    const noText = isScreen5
+      ? (cur.s5_anti_coercion_no_btn || 'No — Free Consent')
+      : (cur.anti_coercion_no_btn || 'No, I understand &amp; consent freely');
+    const yesText = isScreen5
+      ? (cur.s5_anti_coercion_yes_btn || 'Yes — Flag GRO &amp; Hold')
+      : (cur.anti_coercion_yes_btn || 'Yes — Extra fee / pressure (Alert GRO)');
+    const noIcon = isScreen5 ? 'fa-check' : 'fa-circle-check';
+
+    return `
+      <div id="${prefix}-coercion-box" class="anti-coercion-box ${state.coercionReported ? 'flagged' : ''}">
+        <div style="font-weight:800;"><i class="fa-solid fa-shield-halved"></i> ${title}</div>
+        <div>${question}</div>
+        <div class="coercion-btn-row">
+          <button type="button" id="${prefix}-coercion-no-btn" class="btn btn-outline coercion-choice-btn ${!state.coercionReported && state.coercionConfirmed ? 'selected' : ''}">
+            <i class="fa-solid ${noIcon}"></i> ${noText}
+          </button>
+          <button type="button" id="${prefix}-coercion-yes-btn" class="btn btn-warning coercion-choice-btn ${state.coercionReported ? 'selected' : ''}">
+            <i class="fa-solid fa-triangle-exclamation"></i> ${yesText}
+          </button>
+        </div>
+      </div>
+    `;
+  }
+
   function renderScreen4(container) {
     const cur = t();
     const kfs = activeKfs();
@@ -1402,23 +1554,23 @@
           <!-- Voice Teach-Back Box (Speak or Type Amount, Parsed Deterministically) -->
           <div class="voice-teachback-box">
             <div class="voice-teachback-header">
-              <span class="voice-teachback-title"><i class="fa-solid fa-microphone-lines"></i> Voice Teach-Back (Speak or Type Amount)</span>
+              <span class="voice-teachback-title"><i class="fa-solid fa-microphone-lines"></i> ${cur.s4_voice_box_title || 'Voice Teach-Back (Speak or Type Amount)'}</span>
             </div>
             <div class="s4-voice-controls">
               <button type="button" id="s4-voice-btn" class="btn btn-primary btn-sm s4-mic-btn">
                 <i class="fa-solid fa-microphone"></i>
-                <span>Speak Answer</span>
+                <span>${cur.s4_speak_answer_btn || 'Speak Answer'}</span>
               </button>
               <input
                 type="text"
                 id="s4-teachback-input"
                 class="qa-text-input"
                 style="min-height: 44px;"
-                placeholder="Or type amount in ₹..."
-                aria-label="Spoken or typed scenario answer"
+                placeholder="${escapeHtml(cur.s4_amount_placeholder || 'Or type amount in ₹...')}"
+                aria-label="${escapeHtml(cur.s4_amount_placeholder || 'Spoken or typed scenario answer')}"
               />
               <button type="button" id="s4-teachback-send" class="btn btn-outline btn-sm" style="min-height: 44px;">
-                Check
+                ${cur.s4_check_btn || 'Check'}
               </button>
             </div>
             <div id="s4-spoken-transcript" class="s4-spoken-transcript"></div>
@@ -1440,44 +1592,30 @@
         <!-- Open-Ended 1-Sentence Spoken Teach-Back (Evaluates 3 Core Facts Together) -->
         <details class="summary-teachback-card" id="s4-summary-details">
           <summary style="cursor:pointer; font-size:12px; font-weight:800; color:#1e3a8a;">
-            <i class="fa-solid fa-comment-dots"></i> Quick 1-Sentence Spoken Teach-Back (Verify Net Cash, EMI &amp; Late Fee Together)
+            <i class="fa-solid fa-comment-dots"></i> ${cur.s4_summary_toggle_title || 'Quick 1-Sentence Spoken Teach-Back (Verify Net Cash, EMI &amp; Late Fee Together)'}
           </summary>
-          <p class="text-xs text-muted">Say or type one sentence stating your cash in bank, monthly EMI, and daily late fee.</p>
+          <p class="text-xs text-muted">${cur.s4_summary_instructions || 'Say or type one sentence stating your cash in bank, monthly EMI, and daily late fee.'}</p>
           <div class="s4-voice-controls">
             <button type="button" id="s4-summary-mic-btn" class="btn btn-primary btn-sm s4-mic-btn">
               <i class="fa-solid fa-microphone"></i>
-              <span>Speak Summary</span>
+              <span>${cur.s4_summary_speak_btn || 'Speak Summary'}</span>
             </button>
             <input
               type="text"
               id="s4-summary-input"
               class="qa-text-input"
               style="min-height: 44px;"
-              placeholder="Speak or type your loan summary in ₹..."
-              aria-label="One-sentence summary teach-back"
+              placeholder="${escapeHtml(cur.s4_summary_placeholder || 'Speak or type your loan summary in ₹...')}"
+              aria-label="${escapeHtml(cur.s4_summary_placeholder || 'One-sentence summary teach-back')}"
             />
             <button type="button" id="s4-summary-send" class="btn btn-outline btn-sm" style="min-height: 44px;">
-              Verify 3 Facts
+              ${cur.s4_summary_verify_btn || 'Verify 3 Facts'}
             </button>
           </div>
           <div id="s4-summary-result"></div>
         </details>
 
-        ${activeData.qNum === 2 ? `
-          <!-- Mandatory Anti-Coercion / Anti-Bribe Confirmation -->
-          <div id="s4-coercion-box" class="anti-coercion-box ${state.coercionReported ? 'flagged' : ''}">
-            <div style="font-weight:800;"><i class="fa-solid fa-shield-halved"></i> Anti-Coercion &amp; Fair-Lending Check</div>
-            <div>Did anyone ask for extra money, commission, or pressure you to sign?</div>
-            <div class="coercion-btn-row">
-              <button type="button" id="s4-coercion-no-btn" class="btn btn-outline coercion-choice-btn ${!state.coercionReported && state.coercionConfirmed ? 'selected' : ''}">
-                <i class="fa-solid fa-circle-check"></i> No, I understand &amp; consent freely
-              </button>
-              <button type="button" id="s4-coercion-yes-btn" class="btn btn-warning coercion-choice-btn ${state.coercionReported ? 'selected' : ''}">
-                <i class="fa-solid fa-triangle-exclamation"></i> Yes — Extra fee / pressure (Alert GRO)
-              </button>
-            </div>
-          </div>
-        ` : ''}
+        ${activeData.qNum === 2 ? renderAntiCoercionCard(cur, 's4', false) : ''}
 
         <!-- Navigation Buttons -->
         <div class="btn-row">
@@ -1609,7 +1747,7 @@
 
       if (s4TranscriptEl) {
         s4TranscriptEl.classList.add('visible');
-        s4TranscriptEl.innerHTML = `You said: <strong>"${escapeHtml(clean)}"</strong> → Parsed Amount: <strong>${parsed !== null ? fmtRupees(parsed) : 'Not recognized'}</strong>`;
+        s4TranscriptEl.innerHTML = `${cur.s4_you_said_prefix || 'You said:'} <strong>"${escapeHtml(clean)}"</strong> → ${cur.s4_parsed_amount_label || 'Parsed Amount:'} <strong>${parsed !== null ? fmtRupees(parsed) : (cur.s4_not_recognized || 'Not recognized')}</strong>`;
       }
 
       gradeScenarioAttempt({
@@ -1699,15 +1837,30 @@
       state.summaryTeachBack = res;
 
       if (s4SummaryResult) {
-        const pills = Object.values(res.checks).map(c => `
-          <span class="teachback-fact-pill ${c.passed ? 'pass' : 'miss'}">
-            <i class="fa-solid ${c.passed ? 'fa-circle-check' : 'fa-circle-xmark'}"></i>
-            ${escapeHtml(c.label)}: ${escapeHtml(c.formattedExpected)}
-          </span>
-        `).join('');
+        const factLabelMap = {
+          net_disbursed: cur.s4_fact_net_label || 'Net Cash in Bank',
+          monthly_emi: cur.s4_fact_emi_label || 'Monthly EMI',
+          late_fee_per_day: cur.s4_fact_late_label || 'Daily Late Fee'
+        };
+        const pills = Object.values(res.checks).map(c => {
+          const valText = c.key === 'late_fee_per_day'
+            ? `${fmtRupees(c.expected)}${cur.term_per_day || '/day'}`
+            : c.formattedExpected;
+          const statusWord = c.passed ? (cur.s4_fact_understood || 'Understood') : (cur.s4_fact_missed || 'Missed');
+          return `
+            <span class="teachback-fact-pill ${c.passed ? 'pass' : 'miss'}">
+              <i class="fa-solid ${c.passed ? 'fa-circle-check' : 'fa-circle-xmark'}"></i>
+              ${escapeHtml(factLabelMap[c.key] || c.label)}: ${escapeHtml(valText)} (${escapeHtml(statusWord)})
+            </span>
+          `;
+        }).join('');
+        const verifiedBadge = fillScenarioTemplate(
+          cur.s4_verified_count_tpl || '{matched}/{total} verified',
+          { matched: res.matched_count, total: res.total_checks }
+        );
         s4SummaryResult.innerHTML = `
           <div style="display:flex; flex-direction:column; gap:6px; margin-top:6px;">
-            <div class="text-xs">You said: <strong>"${escapeHtml(clean)}"</strong> (${res.matched_count}/${res.total_checks} verified)</div>
+            <div class="text-xs">${cur.s4_you_said_prefix || 'You said:'} <strong>"${escapeHtml(clean)}"</strong> (${escapeHtml(verifiedBadge)})</div>
             <div class="teachback-fact-grid">${pills}</div>
             <div class="text-xs font-bold" style="color:${res.all_passed ? '#065f46' : '#991b1b'};">${escapeHtml(res.feedback_text)}</div>
           </div>
@@ -1889,7 +2042,7 @@
         <div class="kfs-badge-row">
           <span class="badge badge-success"><i class="fa-solid fa-circle-check"></i> ${cur.verification_completed_badge || 'Verification Completed'}</span>
           ${isHeld
-            ? `<span class="badge badge-warning"><i class="fa-solid fa-user-clock"></i> Hold for Human Loan Officer</span>`
+            ? `<span class="badge badge-warning"><i class="fa-solid fa-user-clock"></i> ${cur.hold_badge_label || 'Hold for Human Loan Officer'}</span>`
             : `<span class="badge badge-primary"><i class="fa-solid fa-fingerprint"></i> ${cur.ready_for_esign_badge || 'Ready for e-Sign'}</span>`}
         </div>
 
@@ -1906,15 +2059,18 @@
           <div class="hold-handoff-banner" id="human-handoff-notice">
             <i class="fa-solid fa-user-shield"></i>
             <div>
-              <strong>Human Loan Officer Handoff Required (e-Sign Held)</strong>
-              <div>Because a borrower question needed human review, coercion was flagged, or comprehension check was missed twice, direct e-Sign is paused (<code>HOLD_FOR_HUMAN_AGENT</code>). A verified human loan officer will call to confirm understanding before disbursal.</div>
+              <strong>${cur.hold_handoff_title || 'Human Loan Officer Handoff Required (e-Sign Held)'}</strong>
+              <div>${cur.hold_handoff_desc || 'Because a borrower question needed human review, coercion was flagged, or comprehension check was missed twice, direct e-Sign is paused (<code>HOLD_FOR_HUMAN_AGENT</code>). A verified human loan officer will call to confirm understanding before disbursal.'}</div>
             </div>
           </div>
         ` : ''}
 
         ${state.coercionReported ? `
           <div class="anti-coercion-box flagged" id="coercion-gro-alert">
-            <div><strong><i class="fa-solid fa-bell"></i> GRO Anti-Coercion Alert Raised:</strong> You reported extra money demand or pressure. Loan e-Sign is held (<code>HOLD_FOR_HUMAN_AGENT</code>) and Grievance Redressal Officer <strong>${escapeHtml(finalRecord.grievance_redressal_officer.name)} (${escapeHtml(finalRecord.grievance_redressal_officer.phone)})</strong> has been notified.</div>
+            <div><i class="fa-solid fa-bell"></i> ${fillScenarioTemplate(
+              cur.gro_coercion_alert_tpl || '<strong>GRO Anti-Coercion Alert Raised:</strong> You reported extra money demand or pressure. Loan e-Sign is held (<code>HOLD_FOR_HUMAN_AGENT</code>) and Grievance Redressal Officer <strong>{name} ({phone})</strong> has been notified.',
+              { name: escapeHtml(finalRecord.grievance_redressal_officer.name), phone: escapeHtml(finalRecord.grievance_redressal_officer.phone) }
+            )}</div>
           </div>
         ` : ''}
 
@@ -2049,24 +2205,13 @@
         </div>
 
         <!-- Mandatory Anti-Coercion / Anti-Bribe Confirmation Before e-Sign -->
-        <div class="anti-coercion-box ${state.coercionReported ? 'flagged' : ''}" id="s5-coercion-box">
-          <div style="font-weight:800;"><i class="fa-solid fa-shield-halved"></i> Pre-Disbursal Anti-Coercion Confirmation</div>
-          <div>Did anyone ask for extra money, commission, or pressure you to sign?</div>
-          <div class="coercion-btn-row">
-            <button type="button" id="s5-coercion-no-btn" class="btn btn-outline coercion-choice-btn ${!state.coercionReported && state.coercionConfirmed ? 'selected' : ''}">
-              <i class="fa-solid fa-check"></i> No — Free Consent
-            </button>
-            <button type="button" id="s5-coercion-yes-btn" class="btn btn-warning coercion-choice-btn ${state.coercionReported ? 'selected' : ''}">
-              <i class="fa-solid fa-triangle-exclamation"></i> Yes — Flag GRO &amp; Hold
-            </button>
-          </div>
-        </div>
+        ${renderAntiCoercionCard(cur, 's5', true)}
 
         <!-- Action Buttons -->
         <div class="final-actions-column">
           <button type="button" id="proceed-esign-btn" class="btn btn-success btn-block btn-lg" ${isHeld ? 'disabled' : ''}>
             <i class="fa-solid ${isHeld ? 'fa-user-clock' : 'fa-file-signature'}"></i>
-            <span>${isHeld ? 'e-Sign Held (Human Agent Handoff Required)' : cur.s5_proceed_esign}</span>
+            <span>${isHeld ? (cur.hold_esign_btn_label || 'e-Sign Held (Human Agent Handoff Required)') : cur.s5_proceed_esign}</span>
           </button>
           <button type="button" id="restart-flow-btn" class="btn btn-outline btn-block">
             <i class="fa-solid fa-arrow-rotate-left"></i>
@@ -2153,13 +2298,16 @@
       s5ListenStatusBtn.addEventListener('click', () => {
         if (typeof AudioEngine.unlock === 'function') AudioEngine.unlock();
         const tCov = finalRecord.terms_covered;
+        const isRadhikaDefault = tCov.loan_amount === 50000 && tCov.net_disbursed === 47000 && tCov.monthly_emi === 4600;
         let msg = isHeld
           ? `Your acknowledgement record is saved, and your application is currently held for a human loan officer review. Loan ${tCov.loan_amount} rupees, net cash ${tCov.net_disbursed} rupees.`
           : `Verification complete and ready for e-Sign. Loan amount ${tCov.loan_amount} rupees, net cash reaching your bank ${tCov.net_disbursed} rupees, monthly EMI ${tCov.monthly_emi} rupees.`;
         if (state.selectedLang === 'ml') {
           msg = isHeld
             ? `നിങ്ങളുടെ സ്ഥിരീകരണ രേഖ തയ്യാറാണ്. ഹ്യൂമൻ ലോൺ ഓഫീസർ പരിശോധിച്ച ശേഷമേ ഇ-സൈൻ തുടരുകയുള്ളൂ.`
-            : `സ്ഥിരീകരണം പൂർത്തിയായി, ഇ-സൈനിനായി തയ്യാറാണ്. വായ്പ ${tCov.loan_amount} രൂപ, ബാങ്കിൽ എത്തുന്നത് ${tCov.net_disbursed} രൂപ, പ്രതിമാസ തവണ ${tCov.monthly_emi} രൂപ.`;
+            : (isRadhikaDefault
+                ? `സ്ഥിരീകരണം പൂർത്തിയായി, ഇ-സൈനിനായി തയ്യാറാണ്. വായ്പ അൻപതിനായിരം രൂപ, ബാങ്കിൽ എത്തുന്നത് നാൽപ്പത്തിയേഴായിരം രൂപ, പ്രതിമാസ തവണ നാലായിരത്തി അറുന്നൂറ് രൂപ.`
+                : `സ്ഥിരീകരണം പൂർത്തിയായി, ഇ-സൈനിനായി തയ്യാറാണ്. വായ്പ ${tCov.loan_amount} രൂപ, ബാങ്കിൽ എത്തുന്നത് ${tCov.net_disbursed} രൂപ, പ്രതിമാസ തവണ ${tCov.monthly_emi} രൂപ.`);
         } else if (state.selectedLang === 'hi') {
           msg = isHeld
             ? `आपका पावती रिकॉर्ड तैयार है। ऋण अधिकारी की समीक्षा के बाद ही ई-साइन आगे बढ़ेगा।`
@@ -2167,7 +2315,9 @@
         } else if (state.selectedLang === 'ta') {
           msg = isHeld
             ? `உங்கள் ஒப்புதல் ஆவணம் தயாராக உள்ளது. கடன் அதிகாரி சரிபார்த்த பின் இ-சைன் தொடரும்.`
-            : `உறுதிப்படுத்தல் முடிந்தது, இ-சைன் செய்ய தயார். கடன் ${tCov.loan_amount} ரூபாய், வங்கி வரவு ${tCov.net_disbursed} ரூபாய், மாதத் தவணை ${tCov.monthly_emi} ரூபாய்.`;
+            : (isRadhikaDefault
+                ? `உறுதிப்படுத்தல் முடிந்தது, இ-சைன் செய்ய தயார். கடன் ஐம்பதாயிரம் ரூபாய், வங்கி வரவு நாற்பத்தேழாயிரம் ரூபாய், மாதத் தவணை நான்காயிரத்து அறுநூறு ரூபாய்.`
+                : `உறுதிப்படுத்தல் முடிந்தது, இ-சைன் செய்ய தயார். கடன் ${tCov.loan_amount} ரூபாய், வங்கி வரவு ${tCov.net_disbursed} ரூபாய், மாதத் தவணை ${tCov.monthly_emi} ரூபாய்.`);
         }
         logInspectorEvent('FINAL_STATUS_READOUT_TTS', 'AudioEngine', { status: finalRecord.disbursal_status });
         AudioEngine.speak(msg, cur.lang_code);

@@ -571,6 +571,7 @@
    * Re-explains ONLY missed facts with zero false passes.
    */
   function parseTeachBackSummary(text, kfsOverride = null, langCode = "en") {
+    const shortLang = String(langCode || 'en').split('-')[0].toLowerCase();
     const kfs = resolveKfs(kfsOverride);
     const raw = String(text || '').trim();
     const amounts = extractAllSpokenAmounts(raw);
@@ -610,26 +611,45 @@
 
     const missedExplanations = missedFacts.map(key => {
       if (key === 'net_disbursed') {
-        if (langCode === 'ml') return `ബാങ്കിൽ എത്തുന്ന തുക ${fmtRupees(kfs.net_disbursed)} ആണ്.`;
-        if (langCode === 'hi') return `खाते में आने वाली शुद्ध राशि ${fmtRupees(kfs.net_disbursed)} है।`;
-        if (langCode === 'ta') return `வங்கியில் வரும் நிகரத் தொகை ${fmtRupees(kfs.net_disbursed)} ஆகும்.`;
+        if (shortLang === 'ml') return `ബാങ്കിൽ എത്തുന്ന തുക ${fmtRupees(kfs.net_disbursed)} ആണ്.`;
+        if (shortLang === 'hi') return `खाते में आने वाली शुद्ध राशि ${fmtRupees(kfs.net_disbursed)} है।`;
+        if (shortLang === 'ta') return `வங்கியில் வரும் நிகரத் தொகை ${fmtRupees(kfs.net_disbursed)} ஆகும்.`;
         return `Actual cash reaching your bank today is ${fmtRupees(kfs.net_disbursed)} (after ${fmtRupees(kfs.processing_fee)} fee).`;
       }
       if (key === 'monthly_emi') {
-        if (langCode === 'ml') return `പ്രതിമാസ തവണ ${fmtRupees(kfs.monthly_emi)} ആണ്.`;
-        if (langCode === 'hi') return `मासिक किस्त ${fmtRupees(kfs.monthly_emi)} है।`;
-        if (langCode === 'ta') return `மாதத் தவணை ${fmtRupees(kfs.monthly_emi)} ஆகும்.`;
+        if (shortLang === 'ml') return `പ്രതിമാസ തവണ ${fmtRupees(kfs.monthly_emi)} ആണ്.`;
+        if (shortLang === 'hi') return `मासिक किस्त ${fmtRupees(kfs.monthly_emi)} है।`;
+        if (shortLang === 'ta') return `மாதத் தவணை ${fmtRupees(kfs.monthly_emi)} ஆகும்.`;
         return `Monthly EMI is ${fmtRupees(kfs.monthly_emi)} for ${kfs.tenure_months} months.`;
       }
-      if (langCode === 'ml') return `വൈകിയാൽ പിഴ ദിവസേന ${fmtRupees(kfs.late_fee_per_day)} ആണ്.`;
-      if (langCode === 'hi') return `देरी होने पर विलंब शुल्क ${fmtRupees(kfs.late_fee_per_day)} प्रति दिन है।`;
-      if (langCode === 'ta') return `தாமத அபராதம் நாள் ஒன்றுக்கு ${fmtRupees(kfs.late_fee_per_day)} ஆகும்.`;
+      if (shortLang === 'ml') return `വൈകിയാൽ പിഴ ദിവസേന ${fmtRupees(kfs.late_fee_per_day)} ആണ്.`;
+      if (shortLang === 'hi') return `देरी होने पर विलंब शुल्क ${fmtRupees(kfs.late_fee_per_day)} प्रति दिन है।`;
+      if (shortLang === 'ta') return `தாமத அபராதம் நாள் ஒன்றுக்கு ${fmtRupees(kfs.late_fee_per_day)} ஆகும்.`;
       return `Late fee penalty is ${fmtRupees(kfs.late_fee_per_day)} per day (non-capitalized).`;
     });
 
-    const feedbackText = allPassed
-      ? `All 3 core KFS facts confirmed (${fmtRupees(kfs.net_disbursed)} net, ${fmtRupees(kfs.monthly_emi)} EMI, ${fmtRupees(kfs.late_fee_per_day)}/day late fee).`
-      : `Please note the missed fact(s): ${missedExplanations.join(' ')}`;
+    let feedbackText;
+    if (allPassed) {
+      if (shortLang === 'ml') {
+        feedbackText = `3 പ്രധാന KFS വിവരങ്ങളും ശരിയായി സ്ഥിരീകരിച്ചു (${fmtRupees(kfs.net_disbursed)} ബാങ്കിൽ, ${fmtRupees(kfs.monthly_emi)} EMI, ${fmtRupees(kfs.late_fee_per_day)}/ദിവസം പിഴ).`;
+      } else if (shortLang === 'hi') {
+        feedbackText = `तीनों मुख्य KFS तथ्य सत्यापित हो गए (${fmtRupees(kfs.net_disbursed)} बैंक में, ${fmtRupees(kfs.monthly_emi)} EMI, ${fmtRupees(kfs.late_fee_per_day)}/दिन विलंब शुल्क)।`;
+      } else if (shortLang === 'ta') {
+        feedbackText = `3 முக்கிய KFS விவரங்களும் உறுதிப்படுத்தப்பட்டன (${fmtRupees(kfs.net_disbursed)} வங்கி வரவு, ${fmtRupees(kfs.monthly_emi)} EMI, ${fmtRupees(kfs.late_fee_per_day)}/நாள் அபராதம்).`;
+      } else {
+        feedbackText = `All 3 core KFS facts confirmed (${fmtRupees(kfs.net_disbursed)} net, ${fmtRupees(kfs.monthly_emi)} EMI, ${fmtRupees(kfs.late_fee_per_day)}/day late fee).`;
+      }
+    } else {
+      if (shortLang === 'ml') {
+        feedbackText = `വിട്ടുപോയ വിവരങ്ങൾ ശ്രദ്ധിക്കുക: ${missedExplanations.join(' ')}`;
+      } else if (shortLang === 'hi') {
+        feedbackText = `छूटे हुए तथ्य ध्यान दें: ${missedExplanations.join(' ')}`;
+      } else if (shortLang === 'ta') {
+        feedbackText = `தவறிய விவரங்களை கவனிக்கவும்: ${missedExplanations.join(' ')}`;
+      } else {
+        feedbackText = `Please note the missed fact(s): ${missedExplanations.join(' ')}`;
+      }
+    }
 
     return {
       transcript: raw,

@@ -1707,8 +1707,38 @@ body {
 .apr-strip-top {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   justify-content: space-between;
   gap: 6px;
+}
+
+.apr-strip-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  flex: 1 1 auto;
+}
+
+.apr-transparency-strip,
+.gro-escalation-card,
+.foir-burden-strip {
+  cursor: pointer;
+}
+
+.gro-escalation-card {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.apr-transparency-strip .btn-voice-replay,
+.gro-escalation-card .btn-voice-replay,
+.foir-burden-strip .btn-voice-replay {
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
+  background: #ffffff;
 }
 
 .apr-strip-warn {

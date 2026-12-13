@@ -448,6 +448,12 @@ test('RBI Compliance: IRR APR (~30.78%), mismatch warning, metadata, baselines, 
   assert.equal(hiddenRes.handler, 'APPROVED_FAQ_LOOKUP');
   assert.equal(hiddenRes.matched_intent, 'hidden_fees_inquiry');
   assert.match(hiddenRes.display_text, /no fee outside the Key Facts Statement can be charged/i);
+
+  // parseTeachBackSummary normalizes BCP-47 tags like 'ml-IN' to localized feedback
+  const mlInPartial = QAEngine.parseTeachBackSummary('47000', kfsData.LENDER_KFS_DATA, 'ml-IN');
+  assert.equal(mlInPartial.matched_count, 1);
+  assert.match(mlInPartial.feedback_text, /വിട്ടുപോയ വിവരങ്ങൾ ശ്രദ്ധിക്കുക/);
+  assert.doesNotMatch(mlInPartial.feedback_text, /Please note the missed/i);
 });
 
 // =========================================================================

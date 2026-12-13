@@ -248,6 +248,60 @@ async function runViewportE2E(browser, baseUrl, viewport) {
     await page.waitForSelector('#integrity-verify-result .integrity-verify-box');
     assert.match(await page.textContent('#integrity-verify-result'), /SHA-256 Integrity Verified/);
 
+    // -----------------------------------------------------------------------
+    // Path C: Malayalam (ml) Localization on Screen 2, #apr-speak-btn & Screen 4
+    // -----------------------------------------------------------------------
+    await page.click('#restart-flow-btn');
+    await page.waitForSelector('.toggle-control');
+    await page.click('[data-lang="ml"]');
+    await page.click('.toggle-control');
+    await page.click('#start-btn');
+
+    await page.waitForSelector('#apr-speak-btn');
+    await assertNoHorizontalOverflow(page, `${viewport.name}-ML-S2`);
+    const mlS2Text = await page.textContent('#screen-container');
+    assert.match(mlS2Text, /യഥാർത്ഥ RBI APR \(IRR\):/);
+    assert.match(mlS2Text, /APR വ്യത്യാസ മുന്നറിയിപ്പ്:/);
+    assert.match(mlS2Text, /പരാതി പരിഹാര ഓഫീസർ/);
+    assert.match(mlS2Text, /FOIR കടബാധ്യതാ പരിശോധന/);
+    assert.match(mlS2Text, /\/ദിവസം/);
+    assert.match(mlS2Text, /പൂജ്യം/);
+    assert.doesNotMatch(mlS2Text, /APR Mismatch Warning:|FOIR Debt-Burden Check|GRO & 30-Day RB-IOS Escalation/);
+
+    // Spy AudioEngine.speak and verify #apr-speak-btn calls it with 'ml-IN'
+    await page.evaluate(() => {
+      window.__spokenCalls = [];
+      const origSpeak = window.AudioEngine.speak.bind(window.AudioEngine);
+      window.AudioEngine.speak = function(text, lang) {
+        window.__spokenCalls.push({ text, lang });
+        return origSpeak(text, lang);
+      };
+    });
+    await page.click('#apr-speak-btn');
+    const aprCalls = await page.evaluate(() => window.__spokenCalls || []);
+    assert.ok(aprCalls.length >= 1, 'Expected #apr-speak-btn to call AudioEngine.speak');
+    assert.equal(aprCalls[aprCalls.length - 1].lang, 'ml-IN');
+    assert.match(aprCalls[aprCalls.length - 1].text, /മുപ്പത് ദശാംശം ഏഴ് എട്ട്/);
+
+    // Jump to Screen 4 in Malayalam and verify teach-back & anti-coercion UI are localized
+    await page.click('#s2-continue-btn');
+    await page.waitForSelector('#s3-continue-btn');
+    await page.click('#s3-continue-btn');
+    await page.waitForSelector('#s4-teachback-input');
+    const mlS4Q1Text = await page.textContent('#screen-container');
+    assert.match(mlS4Q1Text, /വോയ്സ് ടീച്ച്-ബാക്ക്/);
+    assert.match(mlS4Q1Text, /1-വാചക വോയ്സ് ടീച്ച്-ബാക്ക്/);
+    assert.doesNotMatch(mlS4Q1Text, /Voice Teach-Back \(Speak or Type Amount\)|Quick 1-Sentence Spoken Teach-Back/);
+
+    await page.fill('#s4-teachback-input', '47000');
+    await page.click('#s4-teachback-send');
+    await page.waitForSelector('#scenario-feedback-box .feedback-success');
+    await page.click('#s4-continue-btn');
+    await page.waitForSelector('#s4-coercion-box');
+    const mlS4Q2Text = await page.textContent('#screen-container');
+    assert.match(mlS4Q2Text, /സമ്മർദ്ദ-വിരുദ്ധ/);
+    assert.doesNotMatch(mlS4Q2Text, /Anti-Coercion & Fair-Lending Check|No, I understand & consent freely/);
+
     assert.deepEqual(consoleErrors, [], `Console errors in ${viewport.name}: ${consoleErrors.join('; ')}`);
     assert.deepEqual(pageErrors, [], `Page errors in ${viewport.name}: ${pageErrors.join('; ')}`);
     console.log(`✔ E2E passed cleanly on ${viewport.name} (${viewport.width}x${viewport.height})`);
