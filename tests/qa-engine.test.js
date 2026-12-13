@@ -139,6 +139,35 @@ test('Verified KFS handlers cover APR, Total Repayable, First EMI Date, Bank/Mod
   assert.equal(emi.matched_intent, 'emi_total_repayable_inquiry');
   assert.match(emi.display_text, /55,200/);
 
+  // Closing loan with interest / total amount must run BEFORE foreclosure_inquiry
+  const closeWithInt = QAEngine.processQuery(
+    'if I take 50,000 loan, total amount after closing the loan with interest',
+    'en'
+  );
+  assert.equal(closeWithInt.handler, 'APPROVED_FAQ_LOOKUP');
+  assert.equal(closeWithInt.matched_intent, 'emi_total_repayable_inquiry');
+  assert.match(closeWithInt.display_text, /55,200/);
+  assert.match(closeWithInt.display_text, /5,200/);
+  assert.match(closeWithInt.display_text, /8,200/);
+  assert.equal(closeWithInt.calculation.total_repayable, 55200);
+  assert.equal(closeWithInt.calculation.total_interest, 5200);
+  assert.equal(closeWithInt.calculation.total_credit_cost, 8200);
+
+  for (const lc of ['ml', 'hi', 'ta']) {
+    const locRes = QAEngine.processQuery(
+      'if I take 50,000 loan, total amount after closing the loan with interest',
+      lc
+    );
+    assert.equal(locRes.matched_intent, 'emi_total_repayable_inquiry');
+    assert.match(locRes.display_text, /55,200/);
+    assert.match(locRes.display_text, /5,200/);
+    assert.match(locRes.display_text, /8,200/);
+  }
+
+  // Regular foreclosure query without total amount/interest still maps to foreclosure_inquiry
+  const regForeclose = QAEngine.processQuery('Can I close loan early? Any fee?', 'en');
+  assert.equal(regForeclose.matched_intent, 'foreclosure_inquiry');
+
   const firstEmi = QAEngine.processQuery('When is my first EMI date?', 'en');
   assert.equal(firstEmi.matched_intent, 'first_emi_date_inquiry');
   assert.match(firstEmi.headline, /05-Jan-2027/);
@@ -547,6 +576,19 @@ test('Server /api/tts validates inputs & serves LRU cache; /api/transcribe falls
   assert.equal(directGuardReject.valid, false);
   assert.ok(directGuardReject.unverified.includes(999));
   assert.ok(directGuardReject.unverified.includes(9.5));
+
+  // Verify validateAgentNumbers allows total_repayable (55200), total_interest (5200), total_credit_cost (8200)
+  const totalGuardOk = validateAgentNumbers(
+    {
+      headline: 'Total Cost Summary',
+      display_text: 'Total repayable is ₹55,200 with ₹5,200 interest and ₹8,200 total cost of credit.',
+      spoken_text: 'Total repayable 55200 rupees, total interest 5200 rupees, total cost 8200 rupees.'
+    },
+    kfsData.LENDER_KFS_DATA,
+    summary,
+    {}
+  );
+  assert.equal(totalGuardOk.valid, true);
 
   let returnHallucination = true;
   const appMockAi = createApp({

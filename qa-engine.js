@@ -723,6 +723,19 @@
       /^[a-z\s]+$/.test(kw) ? matchPrefixStem(query, kw) : query.includes(kw)
     );
 
+    // Total Repayable / Total Interest priority check MUST outrank foreclosure stems ("closing the loan")
+    // when borrower asks for total amount paid / total interest / cost after closing the loan.
+    const totalCostPriorityKeywords = [
+      "total amount", "total paid", "how much i pay", "how much will i pay", "how much do i pay",
+      "total interest", "after interest", "total repay", "total repayable", "total payable", "total cost",
+      "with interest", "ആകെ തുക", "ആകെ തിരിച്ചടവ്", "ആകെ പലിശ",
+      "कुल राशि", "कुल भुगतान", "कुल ब्याज",
+      "மொத்த தொகை", "மொத்த வட்டி", "திருப்பிச் செலுத்த"
+    ];
+    const hasTotalCostPriority = totalCostPriorityKeywords.some(kw =>
+      /^[a-z\s]+$/.test(kw) ? matchKeyword(query, kw) : query.includes(kw)
+    );
+
     // 1. Check Intent: Late Payment Fee Calculator
     // Include ASCII boundary-safe matching + regional late/delay/miss/fail keywords
     const strictLateAscii = [
@@ -745,12 +758,14 @@
 
     const hasExplicitLate =
       !hasCibilOrRegulatoryTopic &&
+      !hasTotalCostPriority &&
       (strictLateAscii.some(kw => matchKeyword(query, kw)) ||
       unicodeLateKeywords.some(kw => query.includes(kw)));
 
     const hasDayWithLateContext =
       !hasCoolingIntent &&
       !hasForeclosureIntent &&
+      !hasTotalCostPriority &&
       !hasCibilOrRegulatoryTopic &&
       genericDayTokens.some(kw => (/^[a-z]+$/.test(kw) ? matchKeyword(query, kw) : query.includes(kw))) &&
       (extractDays(query) !== null || query.includes("fee") || query.includes("ഫീസ്") || query.includes("शुल्क"));
@@ -840,6 +855,11 @@
         badge: `Deterministic Math (days × ${rateFmt})`,
         icon: "fa-calculator"
       };
+    }
+
+    // 1.5 Check Priority Intent: Total Repayable / Total Interest ("total amount after closing with interest")
+    if (hasTotalCostPriority) {
+      return buildTotalRepayableResponse(raw, langCode, kfs);
     }
 
     // 2. Check Intent: Early Closure / Foreclosure Charge
@@ -1522,63 +1542,78 @@
       };
     }
 
-    // 8.9 Check Intent: Monthly EMI & Total Repayable
+    // 8.9 Check Intent: Monthly EMI & Total Repayable / Total Interest
     const emiTotalKeywords = [
-      "total repay", "total repayable", "total payable", "total amount", "total cost",
+      "total repay", "total repayable", "total payable", "total amount", "total paid",
+      "how much i pay", "how much will i pay", "how much do i pay", "total interest",
+      "after interest", "total cost", "with interest",
       "monthly emi", "emi", "tenure", "how many months", "installment",
-      "പ്രതിമാസ തവണ", "ആകെ തിരിച്ചടവ്", "കാലാവധി", "തവണ",
-      "मासिक किस्त", "ईएमआई", "कुल भुगतान", "कुल राशि", "कितने महीने",
-      "மாதத் தவணை", "மொத்த தொகை", "திருப்பிச் செலுத்த", "எத்தனை மாதம்"
+      "പ്രതിമാസ തവണ", "ആകെ തിരിച്ചടവ്", "ആകെ തുക", "ആകെ പലിശ", "കാലാവധി", "തവണ",
+      "मासिक किस्त", "ईएमआई", "कुल भुगतान", "कुल राशि", "कुल ब्याज", "कितने महीने",
+      "மாதத் தவணை", "மொத்த தொகை", "மொத்த வட்டி", "திருப்பிச் செலுத்த", "எத்தனை மாதம்"
     ];
     if (emiTotalKeywords.some(kw => (/^[a-z\s]+$/.test(kw) ? matchKeyword(query, kw) : query.includes(kw)))) {
-      const summary = calcSummary(kfs);
-      const emiFmt = fmtRupees(kfs.monthly_emi);
-      const totalFmt = fmtRupees(summary.total_repayable);
-      const costFmt = fmtRupees(summary.total_credit_cost);
-
-      let headline = `EMI: ${emiFmt}/mo | Total Repayable: ${totalFmt}`;
-      let displayText = `You pay ${emiFmt} every month for ${kfs.tenure_months} months. Total repayable is ${totalFmt} (${summary.total_repayable_formula}; total credit cost: ${costFmt}).`;
-      let spokenText = `Your monthly EMI is ${kfs.monthly_emi} rupees for ${kfs.tenure_months} months. The total amount you repay is ${summary.total_repayable} rupees.`;
-
-      if (langCode === "ml") {
-        headline = `പ്രതിമാസ തവണ: ${emiFmt} | ആകെ തിരിച്ചടവ്: ${totalFmt}`;
-        displayText = `${kfs.tenure_months} മാസത്തേക്ക് പ്രതിമാസം ${emiFmt} അടയ്ക്കണം. ആകെ തിരിച്ചടയ്‌ക്കേണ്ട തുക ${totalFmt} (${summary.total_repayable_formula}).`;
-        spokenText = kfs.monthly_emi === 4600 && kfs.tenure_months === 12
-          ? "പ്രതിമാസ തവണ നാലായിരത്തി അറുന്നൂറ് രൂപയാണ്, പന്ത്രണ്ട് മാസത്തേക്ക്. ആകെ തിരിച്ചടവ് അൻപത്തയ്യായിരത്തി ഇരുനൂറ് രൂപയാണ്."
-          : `പ്രതിമാസ തവണ ${kfs.monthly_emi} രൂപയാണ്, ${kfs.tenure_months} മാസത്തേക്ക്. ആകെ തിരിച്ചടവ് ${summary.total_repayable} രൂപയാണ്.`;
-      } else if (langCode === "hi") {
-        headline = `मासिक किस्त: ${emiFmt} | कुल भुगतान: ${totalFmt}`;
-        displayText = `${kfs.tenure_months} महीनों तक प्रति माह ${emiFmt} देना होगा। कुल देय राशि ${totalFmt} (${summary.total_repayable_formula})।`;
-        spokenText = `आपकी मासिक किस्त ${kfs.monthly_emi} रुपये है और ${kfs.tenure_months} महीनों में कुल ${summary.total_repayable} रुपये चुकाने होंगे।`;
-      } else if (langCode === "ta") {
-        headline = `மாதத் தவணை: ${emiFmt} | மொத்தத் தொகை: ${totalFmt}`;
-        displayText = `${kfs.tenure_months} மாதங்களுக்கு மாதம் ${emiFmt} செலுத்த வேண்டும். மொத்த திருப்பிச் செலுத்தும் தொகை ${totalFmt} (${summary.total_repayable_formula}).`;
-        spokenText = kfs.monthly_emi === 4600 && kfs.tenure_months === 12
-          ? "மாதத் தவணை நான்காயிரத்து அறுநூறு ரூபாய், பன்னிரண்டு மாதங்களுக்கு. மொத்தத் தொகை ஐம்பத்தைந்தாயிரத்து இருநூறு ரூபாய் ஆகும்."
-          : `மாதத் தவணை ${kfs.monthly_emi} ரூபாய், ${kfs.tenure_months} மாதங்களுக்கு. மொத்தத் தொகை ${summary.total_repayable} ரூபாய்.`;
-      }
-
-      return {
-        handler: "APPROVED_FAQ_LOOKUP",
-        matched_intent: "emi_total_repayable_inquiry",
-        is_escalation: false,
-        raw_query: raw,
-        calculation: {
-          days: kfs.tenure_months,
-          ratePerDay: kfs.monthly_emi,
-          totalLateFee: summary.total_repayable,
-          formula: summary.total_repayable_formula
-        },
-        headline: headline,
-        display_text: displayText,
-        spoken_text: spokenText,
-        badge: `Deterministic EMI (${kfs.tenure_months} Months)`,
-        icon: "fa-calendar-check"
-      };
+      return buildTotalRepayableResponse(raw, langCode, kfs);
     }
 
     // 9. Out-of-Scope Escalation Handler
     return buildEscalationResponse(raw, langCode);
+  }
+
+  function buildTotalRepayableResponse(raw, langCode, kfs) {
+    const summary = calcSummary(kfs);
+    const emiFmt = fmtRupees(kfs.monthly_emi);
+    const loanFmt = fmtRupees(kfs.loan_amount);
+    const netFmt = fmtRupees(kfs.net_disbursed);
+    const feeFmt = fmtRupees(kfs.processing_fee);
+    const totalFmt = fmtRupees(summary.total_repayable);
+    const intFmt = fmtRupees(summary.total_interest);
+    const costFmt = fmtRupees(summary.total_credit_cost);
+    const isRadhikaDefault = kfs.loan_amount === 50000 && kfs.processing_fee === 3000 &&
+      kfs.net_disbursed === 47000 && kfs.monthly_emi === 4600 && kfs.tenure_months === 12;
+
+    let headline = `Total Repayable: ${totalFmt} | Total Interest: ${intFmt}`;
+    let displayText = `You pay ${emiFmt} every month for ${kfs.tenure_months} months. Total Repayable: ${totalFmt} (${kfs.tenure_months} × ${emiFmt} = ${totalFmt}). Total Interest: ${intFmt} (${totalFmt} − ${loanFmt} = ${intFmt}). Total Cost of Credit including ${feeFmt} processing fee: ${costFmt} (${totalFmt} − ${netFmt} = ${costFmt}).`;
+    let spokenText = `Your monthly EMI is ${kfs.monthly_emi} rupees for ${kfs.tenure_months} months, making total repayable ${summary.total_repayable} rupees. Total interest is ${summary.total_interest} rupees, and total credit cost including the ${kfs.processing_fee} rupees processing fee is ${summary.total_credit_cost} rupees.`;
+
+    if (langCode === "ml") {
+      headline = `ആകെ തിരിച്ചടവ്: ${totalFmt} | ആകെ പലിശ: ${intFmt}`;
+      displayText = `${kfs.tenure_months} മാസത്തേക്ക് പ്രതിമാസം ${emiFmt} വീതം ആകെ തിരിച്ചടയ്‌ക്കേണ്ട തുക ${totalFmt} (${kfs.tenure_months} × ${emiFmt} = ${totalFmt}). ആകെ പലിശ: ${intFmt} (${totalFmt} − ${loanFmt} = ${intFmt}). ${feeFmt} പ്രോസസ്സിംഗ് ഫീസ് ഉൾപ്പെടെ ആകെ വായ്പാ ചെലവ്: ${costFmt} (${totalFmt} − ${netFmt} = ${costFmt}).`;
+      spokenText = isRadhikaDefault
+        ? "പന്ത്രണ്ട് മാസത്തെ പ്രതിമാസ തവണ നാലായിരത്തി അറുന്നൂറ് രൂപ വീതം ആകെ തിരിച്ചടവ് അൻപത്തയ്യായിരത്തി ഇരുനൂറ് രൂപയാണ്. ഇതിൽ ആകെ പലിശ അയ്യായിരത്തി ഇരുനൂറ് രൂപയും, മൂവായിരം രൂപ പ്രോസസ്സിംഗ് ഫീസ് ഉൾപ്പെടെ ആകെ വായ്പാ ചെലവ് എണ്ണായിരത്തി ഇരുനൂറ് രൂപയുമാണ്."
+        : `${kfs.tenure_months} മാസത്തേക്ക് ആകെ തിരിച്ചടവ് ${summary.total_repayable} രൂപയാണ്. ആകെ പലിശ ${summary.total_interest} രൂപയും, ഫീസ് ഉൾപ്പെടെ ആകെ ചെലവ് ${summary.total_credit_cost} രൂപയുമാണ്.`;
+    } else if (langCode === "hi") {
+      headline = `कुल भुगतान: ${totalFmt} | कुल ब्याज: ${intFmt}`;
+      displayText = `${kfs.tenure_months} महीनों तक प्रति माह ${emiFmt} के हिसाब से कुल भुगतान ${totalFmt} (${kfs.tenure_months} × ${emiFmt} = ${totalFmt}) है। कुल ब्याज: ${intFmt} (${totalFmt} − ${loanFmt} = ${intFmt})। ${feeFmt} प्रोसेसिंग फीस सहित कुल ऋण लागत: ${costFmt} (${totalFmt} − ${netFmt} = ${costFmt})।`;
+      spokenText = `आपकी मासिक किस्त ${kfs.monthly_emi} रुपये है और ${kfs.tenure_months} महीनों में कुल ${summary.total_repayable} रुपये चुकाने होंगे। कुल ब्याज ${summary.total_interest} रुपये और ${kfs.processing_fee} रुपये फीस सहित कुल ऋण लागत ${summary.total_credit_cost} रुपये है।`;
+    } else if (langCode === "ta") {
+      headline = `மொத்தத் தொகை: ${totalFmt} | மொத்த வட்டி: ${intFmt}`;
+      displayText = `${kfs.tenure_months} மாதங்களுக்கு மாதம் ${emiFmt} வீதம் மொத்த திருப்பிச் செலுத்தும் தொகை ${totalFmt} (${kfs.tenure_months} × ${emiFmt} = ${totalFmt}). மொத்த வட்டி: ${intFmt} (${totalFmt} − ${loanFmt} = ${intFmt}). ${feeFmt} செயலாக்கக் கட்டணம் உட்பட மொத்த கடன் செலவு: ${costFmt} (${totalFmt} − ${netFmt} = ${costFmt}).`;
+      spokenText = isRadhikaDefault
+        ? "பன்னிரண்டு மாதங்களுக்கு மாதத் தவணை நான்காயிரத்து அறுநூறு ரூபாய் வீதம் மொத்த திருப்பிச் செலுத்தும் தொகை ஐம்பத்தைந்தாயிரத்து இருநூறு ரூபாய். இதில் மொத்த வட்டி ஐயாயிரத்து இருநூறு ரூபாய், மூவாயிரம் ரூபாய் செயலாக்கக் கட்டணம் உட்பட மொத்த கடன் செலவு எட்டாயிரத்து இருநூறு ரூபாய் ஆகும்."
+        : `${kfs.tenure_months} மாதங்களுக்கு மொத்த திருப்பிச் செலுத்தும் தொகை ${summary.total_repayable} ரூபாய். மொத்த வட்டி ${summary.total_interest} ரூபாய் மற்றும் கட்டணம் உட்பட மொத்த செலவு ${summary.total_credit_cost} ரூபாய் ஆகும்.`;
+    }
+
+    return {
+      handler: "APPROVED_FAQ_LOOKUP",
+      matched_intent: "emi_total_repayable_inquiry",
+      is_escalation: false,
+      raw_query: raw,
+      calculation: {
+        days: kfs.tenure_months,
+        ratePerDay: kfs.monthly_emi,
+        totalLateFee: summary.total_repayable,
+        total_repayable: summary.total_repayable,
+        total_interest: summary.total_interest,
+        total_credit_cost: summary.total_credit_cost,
+        formula: summary.total_repayable_formula
+      },
+      headline: headline,
+      display_text: displayText,
+      spoken_text: spokenText,
+      badge: `Deterministic Total Cost (${kfs.tenure_months} Months)`,
+      icon: "fa-calendar-check"
+    };
   }
 
   function buildEscalationResponse(raw, langCode) {

@@ -54,16 +54,20 @@ async function runViewportE2E(browser, baseUrl, viewport) {
 
     await page.click('[data-lang="ml"]');
     assert.match(await page.textContent('#header-screen-badge'), /ഘട്ടം 1\/5/);
+    assert.match(await page.textContent('#s1-rbi-rights-card'), /പ്രധാന RBI അവകാശങ്ങളും|5,000/);
 
     await page.click('[data-lang="hi"]');
     assert.match(await page.textContent('#header-screen-badge'), /चरण 1\/5/);
+    assert.match(await page.textContent('#s1-rbi-rights-card'), /उधारकर्ता के निधन पर|14448/);
 
     await page.click('[data-lang="ta"]');
     assert.match(await page.textContent('#header-screen-badge'), /படி 1\/5/);
+    assert.match(await page.textContent('#s1-rbi-rights-card'), /கடன் வாங்கியவர் மரணமடைந்தால்|14448/);
 
     await page.click('[data-lang="en"]');
     assert.match(await page.textContent('#header-screen-badge'), /Screen 1\/5/);
     assert.ok(await page.locator('#s1-listen-consent-btn').isVisible());
+    assert.match(await page.textContent('#s1-rbi-rights-card'), /Borrower Demise|5,000\/day|14448/);
 
     // Toggle silent demo mode in Inspector so headless browser audio fetches/autoplay never interfere
     await page.click('#toggle-inspector-btn');

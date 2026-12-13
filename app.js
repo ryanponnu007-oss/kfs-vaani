@@ -505,6 +505,19 @@
           </label>
         </div>
 
+        <!-- Concise RBI Rights & Contingency Disclaimer -->
+        <details open class="rbi-rights-card" id="s1-rbi-rights-card">
+          <summary class="rbi-rights-summary">
+            <span><i class="fa-solid fa-scale-balanced text-primary"></i> ${cur.s1_rights_title || 'Key RBI Protections &amp; Contingency Rules'}</span>
+            <i class="fa-solid fa-chevron-down text-xs text-muted"></i>
+          </summary>
+          <ul class="rbi-rights-list">
+            <li>${cur.s1_rights_missed_html || '<strong>Missed EMIs:</strong> Only KFS-disclosed, non-compounded penal charges (<code>RBI/2023-24/53</code>) apply; defaults report to CIBIL/CICs. Harassment or calls outside RBI hours (<strong>MFI 9 AM–6 PM / General 8 AM–7 PM</strong>) are strictly banned.'}</li>
+            <li>${cur.s1_rights_demise_html || '<strong>Borrower Demise:</strong> Loans are not auto-waived; dues settle via optional Credit Life Insurance (if opted), co-borrower/guarantor, or estate/collateral only (never harassing uninvolved relatives). For settled secured loans, original property docs must be returned within <strong>30 days</strong> (gold/silver within <strong>7 working days</strong>), else <strong>₹5,000/day</strong> compensation applies.'}</li>
+            <li>${cur.s1_rights_dispute_html || '<strong>Disputes:</strong> Check your formal KFS/sanction letter; contact the GRO or escalate after 30 days to <strong>RBI Ombudsman (<code>14448</code> / <code>cms.rbi.org.in</code>)</strong>.'}</li>
+          </ul>
+        </details>
+
         <!-- Action Button -->
         <button type="button" id="start-btn" class="btn btn-primary btn-block btn-lg" ${state.consentGiven ? '' : 'disabled'}>
           <span>${cur.s1_start_button}</span>

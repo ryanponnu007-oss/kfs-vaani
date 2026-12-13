@@ -104,6 +104,11 @@ function extractNumericTokens(text) {
  */
 function buildAllowedNumbersSet(kfs, summary, lateTable) {
   const allowed = new Set([0]);
+  if (summary && typeof summary === 'object') {
+    if (Number.isFinite(Number(summary.total_repayable))) allowed.add(Number(summary.total_repayable));
+    if (Number.isFinite(Number(summary.total_interest))) allowed.add(Number(summary.total_interest));
+    if (Number.isFinite(Number(summary.total_credit_cost))) allowed.add(Number(summary.total_credit_cost));
+  }
   const sources = [
     JSON.stringify(kfs || {}),
     JSON.stringify(summary || {}),
